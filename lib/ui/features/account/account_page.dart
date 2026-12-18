@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -7,6 +9,7 @@ import '../../app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../auth/qq_login_webview_page.dart';
 import 'account_picker.dart';
+import 'windows_startup_tile.dart';
 
 class AccountPage extends StatefulWidget {
   const AccountPage({super.key, required this.controller});
@@ -393,19 +396,28 @@ class _AccountPageState extends State<AccountPage> {
                         ),
                         child: Material(
                           color: Colors.transparent,
-                          child: SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            secondary: Icon(
-                              Icons.schedule_rounded,
-                              color: c.accent,
-                            ),
-                            title: const Text('每天 23:00 自动领取'),
-                            subtitle: const Text('本地定时 · 北京时间 · 依次领取已登录账号'),
-                            value: ctrl.settings.dailyClaimEnabled,
-                            onChanged: (enabled) => ctrl.updateSettings(
-                              (settings) =>
-                                  settings.copyWith(dailyClaimEnabled: enabled),
-                            ),
+                          child: Column(
+                            children: [
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                secondary: Icon(
+                                  Icons.schedule_rounded,
+                                  color: c.accent,
+                                ),
+                                title: const Text('每天 23:00 自动领取'),
+                                subtitle: const Text('本地定时 · 北京时间 · 依次领取已登录账号'),
+                                value: ctrl.settings.dailyClaimEnabled,
+                                onChanged: (enabled) => ctrl.updateSettings(
+                                  (settings) => settings.copyWith(
+                                    dailyClaimEnabled: enabled,
+                                  ),
+                                ),
+                              ),
+                              if (Platform.isWindows) ...[
+                                const Divider(height: 1),
+                                const WindowsStartupTile(),
+                              ],
+                            ],
                           ),
                         ),
                       ),

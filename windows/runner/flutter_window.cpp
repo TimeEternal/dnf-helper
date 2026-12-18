@@ -2,10 +2,13 @@
 
 #include <shellapi.h>
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
+#include "startup.h"
 
 namespace {
 
@@ -24,13 +27,19 @@ NOTIFYICONDATAW TrayIconData(HWND window) {
 
 void RestoreWindow(HWND window) {
   ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
+  // The first ShowWindow call can honor a hidden startup state supplied by
+  // the launcher. A manual restore should always make the window visible.
+  if (!IsWindowVisible(window)) {
+    ShowWindow(window, SW_SHOW);
+  }
   SetForegroundWindow(window);
 }
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool start_hidden)
+    : start_hidden_(start_hidden), project_(project) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -50,12 +59,16 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterStartupChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+  activate_window_message_ = RegisterWindowMessageW(kActivateWindowMessage);
   AddTrayIcon(GetHandle());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!start_hidden_ || !has_tray_icon_) {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -64,6 +77,48 @@ bool FlutterWindow::OnCreate() {
   flutter_controller_->ForceRedraw();
 
   return true;
+}
+
+void FlutterWindow::RegisterStartupChannel() {
+  startup_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "dnf_helper/windows_startup",
+          &flutter::StandardMethodCodec::GetInstance());
+  startup_channel_->SetMethodCallHandler(
+      [](const auto& call, auto result) {
+        if (call.method_name() != "isEnabled" &&
+            call.method_name() != "setEnabled") {
+          result->NotImplemented();
+          return;
+        }
+        std::filesystem::path shortcut;
+        HRESULT status = GetStartupShortcutPath(&shortcut);
+        if (SUCCEEDED(status) && call.method_name() == "setEnabled") {
+          const bool* enabled = call.arguments()
+                                    ? std::get_if<bool>(call.arguments())
+                                    : nullptr;
+          if (!enabled) {
+            result->Error("invalid_argument", "Expected a boolean.");
+            return;
+          }
+          std::filesystem::path executable;
+          status = GetExecutablePath(&executable);
+          if (SUCCEEDED(status)) {
+            status = SetStartupShortcutEnabled(shortcut, executable, *enabled);
+          }
+        }
+        bool enabled = false;
+        if (SUCCEEDED(status)) {
+          status = IsStartupShortcutEnabled(shortcut, &enabled);
+        }
+        if (FAILED(status)) {
+          result->Error("startup_error", "Windows startup shortcut operation failed.",
+                        flutter::EncodableValue(static_cast<int32_t>(status)));
+          return;
+        }
+        result->Success(flutter::EncodableValue(enabled));
+      });
 }
 
 bool FlutterWindow::AddTrayIcon(HWND window) {
@@ -126,6 +181,7 @@ void FlutterWindow::ShowTrayMenu(HWND window) {
 }
 
 void FlutterWindow::OnDestroy() {
+  startup_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -137,6 +193,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (activate_window_message_ != 0 && message == activate_window_message_) {
+    RestoreWindow(hwnd);
+    return 0;
+  }
+
   if (taskbar_created_message_ != 0 && message == taskbar_created_message_) {
     RemoveTrayIcon(hwnd);
     if (!AddTrayIcon(hwnd) && !IsWindowVisible(hwnd)) {

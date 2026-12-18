@@ -8,6 +8,8 @@ Windows、Android 和 HarmonyOS 客户端从 [`lib/main.dart`](../lib/main.dart)
 2. 控制器加载活动、设置和历史并通知 UI。配置了云端地址时会后台刷新规则，随后刷新登录状态并加载区服。
 3. 首页和战报在 [`dashboard_page.dart`](../lib/ui/features/dashboard/dashboard_page.dart)，活动编辑在 [`activity_editor_sheet.dart`](../lib/ui/features/dashboard/activity_editor_sheet.dart)，主题组件在 [`app_theme.dart`](../lib/ui/core/theme/app_theme.dart)。
 
+Windows 版「我的」顶部的开机自动启动开关，通过平台 MethodChannel 调用 [`windows/runner/startup.cpp`](../windows/runner/startup.cpp) 管理当前 Windows 用户的 Startup 文件夹快捷方式。此设置读取系统启动项配置，适用于本机全部 QQ 账号。登录 Windows 后以 `--start-in-tray` 参数启动，托盘不可用时显示主窗口。手动再次启动时恢复当前窗口，避免重复实例并发执行。移动应用所在目录后，可关闭再开启开机启动以更新快捷方式目标。Windows 系统启动应用设置也可控制该快捷方式是否执行。
+
 ## 登录、区服和角色
 
 | 职责 | 入口 |
