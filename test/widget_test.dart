@@ -356,18 +356,25 @@ void main() {
       expect(legacy.cloudApiKey, '');
       expect(legacy.cloudIyuuToken, '');
       expect(legacy.cloudHosted, isFalse);
+      expect(legacy.dailyClaimTimeLabel, '23:00:00');
 
       final next = legacy.copyWith(
         cloudServerUrl: 'https://example.com/dnf',
         cloudApiKey: 'dnf_secret',
         cloudIyuuToken: 'IYUU_TEST_TOKEN',
         cloudHosted: true,
+        dailyClaimTimeSeconds: 5 * 3600 + 7 * 60 + 9,
       );
       final decoded = AppSettings.fromJson(next.toJson());
       expect(decoded.cloudServerUrl, 'https://example.com/dnf');
       expect(decoded.cloudApiKey, 'dnf_secret');
       expect(decoded.cloudIyuuToken, 'IYUU_TEST_TOKEN');
       expect(decoded.cloudHosted, isTrue);
+      expect(decoded.dailyClaimTimeLabel, '05:07:09');
+      expect(
+        AppSettings.fromJson({'dailyClaimTimeSeconds': 86400}).dailyClaimTimeLabel,
+        '23:00:00',
+      );
     });
 
     test('CookieJarStore.exportCookiesJson exports valid cookies', () {

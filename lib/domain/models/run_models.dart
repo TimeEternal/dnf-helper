@@ -189,29 +189,39 @@ class RunLogEvent {
 }
 
 class AppSettings {
+  static const int defaultDailyClaimTimeSeconds = 23 * 60 * 60;
+
   const AppSettings({
     this.minDelayMs = 900,
     this.maxDelayMs = 1600,
     this.defaultMaxRetries = 2,
     this.stopOnAuthExpired = true,
     this.dailyClaimEnabled = false,
+    this.dailyClaimTimeSeconds = defaultDailyClaimTimeSeconds,
     this.themeMode = 'light',
     this.cloudServerUrl = 'https://sun.timeeternal.cn/dnf',
     this.cloudApiKey = '',
     this.cloudIyuuToken = '',
     this.cloudHosted = false,
-  });
+  }) : assert(dailyClaimTimeSeconds >= 0 && dailyClaimTimeSeconds < 86400);
 
   final int minDelayMs;
   final int maxDelayMs;
   final int defaultMaxRetries;
   final bool stopOnAuthExpired;
   final bool dailyClaimEnabled;
+  final int dailyClaimTimeSeconds;
   final String themeMode; // 'dark' | 'light' | 'system'
   final String cloudServerUrl;
   final String cloudApiKey;
   final String cloudIyuuToken;
   final bool cloudHosted;
+
+  String get dailyClaimTimeLabel => [
+    dailyClaimTimeSeconds ~/ 3600,
+    dailyClaimTimeSeconds ~/ 60 % 60,
+    dailyClaimTimeSeconds % 60,
+  ].map((value) => value.toString().padLeft(2, '0')).join(':');
 
   AppSettings copyWith({
     int? minDelayMs,
@@ -219,6 +229,7 @@ class AppSettings {
     int? defaultMaxRetries,
     bool? stopOnAuthExpired,
     bool? dailyClaimEnabled,
+    int? dailyClaimTimeSeconds,
     String? themeMode,
     String? cloudServerUrl,
     String? cloudApiKey,
@@ -231,6 +242,8 @@ class AppSettings {
       defaultMaxRetries: defaultMaxRetries ?? this.defaultMaxRetries,
       stopOnAuthExpired: stopOnAuthExpired ?? this.stopOnAuthExpired,
       dailyClaimEnabled: dailyClaimEnabled ?? this.dailyClaimEnabled,
+      dailyClaimTimeSeconds:
+          dailyClaimTimeSeconds ?? this.dailyClaimTimeSeconds,
       themeMode: themeMode ?? this.themeMode,
       cloudServerUrl: cloudServerUrl ?? this.cloudServerUrl,
       cloudApiKey: cloudApiKey ?? this.cloudApiKey,
@@ -240,38 +253,43 @@ class AppSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'minDelayMs': minDelayMs,
-        'maxDelayMs': maxDelayMs,
-        'defaultMaxRetries': defaultMaxRetries,
-        'stopOnAuthExpired': stopOnAuthExpired,
-        'dailyClaimEnabled': dailyClaimEnabled,
-        'themeMode': themeMode,
-        'cloudServerUrl': cloudServerUrl,
-        'cloudApiKey': cloudApiKey,
-        'cloudIyuuToken': cloudIyuuToken,
-        'cloudHosted': cloudHosted,
-      };
+    'minDelayMs': minDelayMs,
+    'maxDelayMs': maxDelayMs,
+    'defaultMaxRetries': defaultMaxRetries,
+    'stopOnAuthExpired': stopOnAuthExpired,
+    'dailyClaimEnabled': dailyClaimEnabled,
+    'dailyClaimTimeSeconds': dailyClaimTimeSeconds,
+    'themeMode': themeMode,
+    'cloudServerUrl': cloudServerUrl,
+    'cloudApiKey': cloudApiKey,
+    'cloudIyuuToken': cloudIyuuToken,
+    'cloudHosted': cloudHosted,
+  };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
-        minDelayMs: json['minDelayMs'] is num
-            ? (json['minDelayMs'] as num).toInt()
-            : 900,
-        maxDelayMs: json['maxDelayMs'] is num
-            ? (json['maxDelayMs'] as num).toInt()
-            : 1600,
-        defaultMaxRetries: json['defaultMaxRetries'] is num
-            ? (json['defaultMaxRetries'] as num).toInt()
-            : 2,
-        stopOnAuthExpired: json['stopOnAuthExpired'] != false,
-        dailyClaimEnabled: json['dailyClaimEnabled'] == true,
-        themeMode: (json['themeMode'] ?? 'light').toString(),
-        cloudServerUrl: (json['cloudServerUrl'] ?? 'https://sun.timeeternal.cn/dnf')
-            .toString()
-            .trim(),
-        cloudApiKey: (json['cloudApiKey'] ?? '').toString(),
-        cloudIyuuToken: (json['cloudIyuuToken'] ?? '').toString(),
-        cloudHosted: json['cloudHosted'] == true,
-      );
+    minDelayMs: json['minDelayMs'] is num
+        ? (json['minDelayMs'] as num).toInt()
+        : 900,
+    maxDelayMs: json['maxDelayMs'] is num
+        ? (json['maxDelayMs'] as num).toInt()
+        : 1600,
+    defaultMaxRetries: json['defaultMaxRetries'] is num
+        ? (json['defaultMaxRetries'] as num).toInt()
+        : 2,
+    stopOnAuthExpired: json['stopOnAuthExpired'] != false,
+    dailyClaimEnabled: json['dailyClaimEnabled'] == true,
+    dailyClaimTimeSeconds: switch (json['dailyClaimTimeSeconds']) {
+      final int value when value >= 0 && value < 86400 => value,
+      _ => defaultDailyClaimTimeSeconds,
+    },
+    themeMode: (json['themeMode'] ?? 'light').toString(),
+    cloudServerUrl: (json['cloudServerUrl'] ?? 'https://sun.timeeternal.cn/dnf')
+        .toString()
+        .trim(),
+    cloudApiKey: (json['cloudApiKey'] ?? '').toString(),
+    cloudIyuuToken: (json['cloudIyuuToken'] ?? '').toString(),
+    cloudHosted: json['cloudHosted'] == true,
+  );
 }
 
 class PersistedData {

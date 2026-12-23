@@ -38,7 +38,11 @@ class _AppShellState extends State<AppShell> {
         const SizedBox.shrink(),
       ListenableBuilder(
         listenable: ctrl,
-        builder: (_, _) => AccountPage(key: ValueKey(ctrl.activeAccountId), controller: ctrl),
+        builder: (_, _) => AccountPage(
+          key: ValueKey(ctrl.activeAccountId),
+          controller: ctrl,
+          visible: _tabIndex == 2,
+        ),
       ),
     ];
 

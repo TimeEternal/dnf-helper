@@ -8,6 +8,8 @@ import 'package:dnf_helper/domain/models/activity_models.dart';
 import 'package:dnf_helper/ui/app_controller.dart';
 import 'package:dnf_helper/ui/core/theme/app_theme.dart';
 import 'package:dnf_helper/ui/features/shell/app_shell.dart';
+import 'package:dnf_helper/ui/features/account/account_picker.dart';
+import 'package:dnf_helper/ui/features/account/chronicle_partner_details.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -40,7 +42,11 @@ class _MockAuthClient extends Fake implements HttpClient {
     if ((url.host == 'ams.game.qq.com' && url.path == '/ams/userLoginSvr') ||
         (url.host == 'api.dnfhelper.qq.com' && url.path == '/user/login') ||
         (url.host == 'dzhu.qq.com' &&
-            url.path == '/yoyo/dnf/getusertasklist')) {
+            const [
+              '/yoyo/dnf/getusertasklist',
+              '/yoyo/dnf/getcheatguardbinding',
+              '/yoyo/dnf/binduserpartner',
+            ].contains(url.path))) {
       return delegate.openUrl(method, Uri.http('127.0.0.1:$port', url.path));
     }
     throw StateError('Unexpected mock HTTP endpoint: ${url.host}${url.path}');
@@ -118,6 +124,7 @@ void main() {
   late DateTime now;
   late _LocalHttpOverrides network;
   late Future<void> Function(HttpRequest) handleHelperLogin;
+  late Future<void> Function(HttpRequest) handleChronicle;
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('dnf-account-test-');
@@ -129,21 +136,23 @@ void main() {
       request.response.write('{"returnCode":401}');
       await request.response.close();
     };
+    handleChronicle = (request) async {
+      final fields = Uri.splitQueryString(
+        await utf8.decoder.bind(request).join(),
+      );
+      request.response.write(
+        jsonEncode({'returnCode': fields['token'] == 'refreshed-a' ? 0 : 401}),
+      );
+      await request.response.close();
+    };
     authServer.listen((request) async {
+      request.response.persistentConnection = false;
       if (request.uri.path == '/user/login') {
         await handleHelperLogin(request);
         return;
       }
-      if (request.uri.path == '/yoyo/dnf/getusertasklist') {
-        final fields = Uri.splitQueryString(
-          await utf8.decoder.bind(request).join(),
-        );
-        request.response.write(
-          jsonEncode({
-            'returnCode': fields['token'] == 'refreshed-a' ? 0 : 401,
-          }),
-        );
-        await request.response.close();
+      if (request.uri.path.startsWith('/yoyo/dnf/')) {
+        await handleChronicle(request);
         return;
       }
       final valid =
@@ -365,6 +374,7 @@ void main() {
           domain: '127.0.0.1',
         ),
       );
+      await controller.cookieJar.save();
       await HttpOverrides.runWithHttpOverrides(() async {
         expect((await _login(controller, '87654321', add: true)).ok, isTrue);
         controller.cookieJar.setCookie(
@@ -374,6 +384,7 @@ void main() {
             domain: '127.0.0.1',
           ),
         );
+        await controller.cookieJar.save();
         final secondId = controller.activeAccountId;
         expect((await _login(controller, '12349876', add: true)).ok, isTrue);
         await controller.logout();
@@ -447,6 +458,166 @@ void main() {
         reloaded.configStore.dailyClaimPending(originalId, '2026-12-18'),
         isTrue,
       );
+      // Editing the time on a day already reserved must not execute twice.
+      await reloaded.updateSettings(
+        (settings) => settings.copyWith(dailyClaimTimeSeconds: 23 * 3600 + 1),
+      );
+      now = DateTime.utc(2026, 12, 17, 15, 0, 1);
+      await reloaded.checkDailyClaims();
+      expect(received, ['account-a', 'account-b']);
+      expect(reloaded.settings.dailyClaimTimeLabel, '23:00:01');
+
+      now = DateTime.utc(2026, 12, 18, 15);
+      await reloaded.checkDailyClaims();
+      expect(received, ['account-a', 'account-b']);
+      now = DateTime.utc(2026, 12, 18, 15, 0, 1);
+      await reloaded.checkDailyClaims();
+      expect(received, ['account-a', 'account-b', 'account-a', 'account-b']);
+    },
+  );
+
+  test(
+    'binding uses both saved account sessions and preserves the selected account',
+    () async {
+      final firstId = controller.activeAccountId;
+      expect((await _login(controller, '87654321', add: true)).ok, isTrue);
+      final secondId = controller.activeAccountId;
+      for (final account in controller.accounts) {
+        final qq = account.uin!;
+        await controller.configStore.updateAccount(
+          account.copyWith(
+            roleId: 'role-$qq',
+            helperAuth: DnfHelperCredentials(
+              userId: 'helper-$qq',
+              token: 'token-$qq',
+              uin: qq,
+              uniqueRoleId: 'unique-$qq',
+            ),
+          ),
+        );
+      }
+      var bound = false;
+      final mutations = <String>[];
+      Completer<void>? holdFirstQuery;
+      final firstQueryReceived = Completer<void>();
+      handleChronicle = (request) async {
+        final fields = Uri.splitQueryString(
+          await utf8.decoder.bind(request).join(),
+        );
+        final qq = fields['uin']!;
+        final other = qq == '12345678' ? '87654321' : '12345678';
+        expect(fields['token'], 'token-$qq');
+        expect(fields['userId'], 'helper-$qq');
+        if (qq == '12345678' &&
+            request.uri.path == '/yoyo/dnf/getusertasklist' &&
+            holdFirstQuery != null) {
+          final gate = holdFirstQuery!;
+          holdFirstQuery = null;
+          firstQueryReceived.complete();
+          await gate.future;
+        }
+        final Map<String, dynamic> response;
+        switch (request.uri.path) {
+          case '/yoyo/dnf/getcheatguardbinding':
+            response = {
+              'returnCode': 0,
+              'data': {'is_allow_enter': true, 'encodeUserId': 'invite-$qq'},
+            };
+          case '/yoyo/dnf/binduserpartner':
+            expect(fields['pEncodeUserId'], 'invite-87654321');
+            expect(qq, '12345678');
+            expect(controller.accountBusy, isTrue);
+            mutations.add(qq);
+            bound = true;
+            response = {'result': 0};
+          default:
+            response = {
+              'returnCode': 0,
+              'data': {
+                'hasPartner': bound,
+                if (bound) 'pEncodeUserId': 'invite-$other',
+                if (bound) 'pUserId': 'helper-$other',
+                if (bound) 'pNickname': '搭档-$other',
+              },
+            };
+        }
+        request.response.write(jsonEncode(response));
+        await request.response.close();
+      };
+      final before = await Future.wait([
+        controller.loadSavedChroniclePartner(firstId),
+        controller.loadSavedChroniclePartner(secondId),
+      ]);
+      expect(before.length, 2);
+      expect(before.every((row) => row.info?.hasPartner == false), isTrue);
+      expect(mutations, isEmpty);
+      final queryGate = Completer<void>();
+      holdFirstQuery = queryGate;
+      await controller.selectAccount(firstId);
+      final firstQuery = controller.loadSavedChroniclePartner(firstId);
+      try {
+        await firstQueryReceived.future.timeout(const Duration(seconds: 5));
+        await controller.selectAccount(secondId);
+        expect(controller.activeAccountId, secondId);
+      } finally {
+        queryGate.complete();
+      }
+      final delayed = await firstQuery;
+      expect(delayed.account.id, firstId);
+      expect(delayed.info?.hasPartner, isFalse);
+      expect(controller.activeAccountId, secondId);
+      final previousRevision = controller.chroniclePartnerRevision;
+      final result = await controller.bindSavedChroniclePartners(
+        firstId,
+        secondId,
+      );
+      expect(result.ok, isTrue, reason: result.message);
+      expect(controller.activeAccountId, secondId);
+      expect(controller.accountBusy, isFalse);
+      expect(mutations, ['12345678']);
+      expect(
+        controller.chroniclePartnerRevision,
+        greaterThan(previousRevision),
+      );
+      final after = await Future.wait([
+        controller.loadSavedChroniclePartner(firstId),
+        controller.loadSavedChroniclePartner(secondId),
+      ]);
+      expect(after.length, 2);
+      expect(after.every((row) => row.info?.hasPartner == true), isTrue);
+      expect(
+        after
+            .firstWhere((row) => row.account.id == firstId)
+            .info
+            ?.partnerUserId,
+        'helper-87654321',
+      );
+      expect(
+        after
+            .firstWhere((row) => row.account.id == secondId)
+            .info
+            ?.partnerNickname,
+        '搭档-12345678',
+      );
+      expect(controller.activeAccountId, secondId);
+      expect(mutations, ['12345678']);
+      await controller.logout();
+      final afterLogout = await Future.wait([
+        controller.loadSavedChroniclePartner(firstId),
+        controller.loadSavedChroniclePartner(secondId),
+      ]);
+      final loggedOut = afterLogout.firstWhere(
+        (row) => row.account.id == secondId,
+      );
+      expect(loggedOut.info, isNull);
+      expect(loggedOut.message, contains('尚未登录'));
+      expect(
+        afterLogout
+            .firstWhere((row) => row.account.id == firstId)
+            .info
+            ?.hasPartner,
+        isTrue,
+      );
     },
   );
 
@@ -457,8 +628,56 @@ void main() {
       () => HttpOverrides.runWithHttpOverrides(() async {
         expect((await _login(controller, '87654321', add: true)).ok, isTrue);
         await controller.selectAccount(controller.accounts.first.id);
+        for (final account in controller.accounts) {
+          await controller.configStore.updateAccount(
+            account.copyWith(
+              helperAuth: DnfHelperCredentials(
+                userId: 'helper-${account.uin}',
+                token: 'mock-token',
+                uniqueRoleId: 'unique-${account.uin}',
+              ),
+            ),
+          );
+        }
       }, network),
     );
+    var secondBound = false;
+    handleChronicle = (request) async {
+      final fields = Uri.splitQueryString(
+        await utf8.decoder.bind(request).join(),
+      );
+      final first = fields['userId'] == 'helper-12345678';
+      request.response.write(
+        jsonEncode({
+          'returnCode': 0,
+          'data': {
+            'hasPartner': first || secondBound,
+            'pUserId': first ? 'helper-87654321' : 'third-party',
+            'pNickname': first ? '本地搭档' : '外部搭档',
+          },
+        }),
+      );
+      await request.response.close();
+    };
+    final partnerSection = find.byType(ChroniclePartnerDetails);
+    Finder partnerText(String text) =>
+        find.descendant(of: partnerSection, matching: find.text(text));
+    Finder accountText(String text) => find.descendant(
+      of: find.byType(AccountListPanel),
+      matching: find.text(text),
+    );
+    Future<void> waitForPartner(String text) async {
+      await tester.pump();
+      for (var i = 0; i < 100 && partnerText(text).evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(partnerText(text), findsOneWidget);
+      await tester.pumpAndSettle();
+    }
+
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
@@ -476,20 +695,90 @@ void main() {
     expect(find.text('QQ 87654321'), findsOneWidget);
     expect(find.text('添加账号'), findsOneWidget);
     await tester.tap(find.text('管理账号'));
-    await tester.pumpAndSettle();
+    await waitForPartner('QQ 87654321');
+    expect(partnerText('我的搭档'), findsOneWidget);
+    expect(find.text('搭档列表'), findsNothing);
     expect(find.text('我的与设置'), findsOneWidget);
+    await tester.tap(accountText('QQ 87654321'));
+    await waitForPartner('尚未绑定搭档');
+    expect(partnerText('未绑定'), findsOneWidget);
+    secondBound = true;
+    await tester.tap(find.byTooltip('刷新搭档').hitTestable());
+    await waitForPartner('外部搭档');
+    expect(partnerText('已绑定'), findsOneWidget);
+    await tester.tap(accountText('测试账号甲'));
+    await waitForPartner('QQ 87654321');
+    expect(partnerText('外部搭档'), findsNothing);
     expect(find.text('移除账号'), findsOneWidget);
-    final dailyClaim = find.text('每天 23:00 自动领取').hitTestable();
+    final dailyClaim = find.text('每天自动领取').hitTestable();
     expect(dailyClaim, findsOneWidget);
     expect(tester.getTopLeft(dailyClaim).dy, lessThan(160));
-
     tester.view.physicalSize = const Size(390, 780);
-    await tester.pumpAndSettle();
+    await waitForPartner('QQ 87654321');
     expect(dailyClaim, findsOneWidget);
     expect(tester.getTopLeft(dailyClaim).dy, lessThan(160));
+    await tester.tap(find.text('23:00:00').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('设置定时领取时间'), findsOneWidget);
+    expect(find.byType(DropdownButtonFormField<int>), findsNWidgets(3));
+    await tester.tap(find.byType(DropdownButtonFormField<int>).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('01').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .state<FormFieldState<int>>(
+            find.byType(DropdownButtonFormField<int>).last,
+          )
+          .value,
+      1,
+    );
+    await tester.tap(find.text('保存时间'));
+    await tester.pumpAndSettle();
+    // The dialog saves through actual file I/O. Flush the fake event loop
+    // between real asynchronous file operations.
+    for (
+      var i = 0;
+      i < 40 && controller.settings.dailyClaimTimeLabel != '23:00:01';
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(controller.settings.dailyClaimTimeLabel, '23:00:01');
+    await tester.ensureVisible(find.text('切换账号（2）'));
+
     await tester.tap(find.text('切换账号（2）'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsOneWidget);
-    expect(find.text('QQ 87654321'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('QQ 87654321'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('编年搭档互绑'));
+    await tester.pumpAndSettle();
+    expect(find.text('编年有礼搭档互绑'), findsOneWidget);
+    final partnerFields = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(DropdownButtonFormField<String>),
+    );
+    expect(partnerFields, findsNWidgets(2));
+    await tester.tap(partnerFields.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('QQ 87654321').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '确认绑定'))
+          .onPressed,
+      isNotNull,
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
   });
 }

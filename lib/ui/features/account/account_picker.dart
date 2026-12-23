@@ -4,6 +4,7 @@ import '../../../domain/models/account_models.dart';
 import '../../app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../auth/qq_login_webview_page.dart';
+import 'chronicle_partner_dialog.dart';
 
 Future<void> openAccountLogin(
   BuildContext context,
@@ -44,10 +45,12 @@ Future<void> showAccountSwitcher(
 }) async {
   const add = ':add';
   const manage = ':manage';
+  const bindPartners = ':bindPartners';
   Widget content(BuildContext routeContext) => AccountListPanel(
     controller: controller,
     onSelect: (id) => Navigator.of(routeContext).pop(id),
     onAdd: () => Navigator.of(routeContext).pop(add),
+    onBindPartners: () => Navigator.of(routeContext).pop(bindPartners),
     onManage: onManage == null
         ? null
         : () => Navigator.of(routeContext).pop(manage),
@@ -73,6 +76,8 @@ Future<void> showAccountSwitcher(
       await openAccountLogin(context, controller, addAccount: true);
     case manage:
       onManage?.call();
+    case bindPartners:
+      await showChroniclePartnerDialog(context, controller);
     default:
       await selectSavedAccount(context, controller, choice);
   }
@@ -118,12 +123,14 @@ class AccountListPanel extends StatelessWidget {
     required this.onSelect,
     required this.onAdd,
     this.onManage,
+    this.onBindPartners,
   });
 
   final AppController controller;
   final ValueChanged<String> onSelect;
   final VoidCallback onAdd;
   final VoidCallback? onManage;
+  final VoidCallback? onBindPartners;
 
   @override
   Widget build(BuildContext context) {
@@ -242,6 +249,23 @@ class AccountListPanel extends StatelessWidget {
               onPressed: controller.accountBusy ? null : onAdd,
               icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
               label: const Text('添加账号'),
+            ),
+            Tooltip(
+              message: '选择两个已登录助手的账号绑定编年有礼搭档',
+              child: OutlinedButton.icon(
+                onPressed:
+                    controller.accountBusy ||
+                        controller.runInProgress ||
+                        controller.accounts
+                                .where((a) => a.helperAuth?.isValid == true)
+                                .length <
+                            2
+                    ? null
+                    : onBindPartners ??
+                          () => showChroniclePartnerDialog(context, controller),
+                icon: const Icon(Icons.link_rounded, size: 17),
+                label: const Text('编年搭档互绑'),
+              ),
             ),
             if (onManage != null)
               TextButton(onPressed: onManage, child: const Text('管理账号')),

@@ -331,5 +331,125 @@ class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("api.dnfhelper.qq.com/user/login" in u for u in calls))
 
 
+class CloudChronicleContentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_content_browse_043_uses_official_feed_and_server_confirmation(self) -> None:
+        import json
+        from unittest.mock import AsyncMock, patch
+        from urllib.parse import parse_qs, urlparse
+
+        from engine import HttpResponseData, run_chronicle_automation
+
+        for fail_feed, confirm_task in ((False, True), (True, False), (False, False)):
+            with self.subTest(fail_feed=fail_feed, confirm_task=confirm_task):
+                calls = []
+                reading_reported = False
+                action_reported = False
+                article_id = "1234567890123"
+
+                async def fake_fetch(client, cookie_jar, url, *, method="GET", headers=None, body=None, **kwargs):
+                    nonlocal reading_reported, action_reported
+                    path = urlparse(url).path
+                    fields = {k: v[0] for k, v in parse_qs(body or "", keep_blank_values=True).items()}
+                    calls.append(path)
+                    if not path.startswith("/yoyo/"):
+                        self.assertEqual(fields["cDeviceId"], "44605d3448f36410c846f05d16785d01")
+                        self.assertEqual(fields["cChannelId"], "2")
+                    if path == "/yoyo/dnf/getusertasklist":
+                        status = 2 if confirm_task and reading_reported and action_reported else 0
+                        response = {"returnCode": 0, "data": {"taskList": [
+                            {"mActionId": "043", "name": "浏览1篇内容", "mStatus": status, "mExp": 4},
+                        ]}}
+                    elif path == "/game/setting":
+                        self.assertEqual(fields["apiVersion"], "5")
+                        response = {"returnCode": 0, "data": {"games": [{
+                            "id": 1006, "menu": True,
+                            "menuInfo": json.dumps([{"type": 10002, "buttonId": 27, "btnGameId": 10014}]),
+                        }]}}
+                    elif path == "/game/newsconfig":
+                        self.assertEqual(fields["gameId"], "1006")
+                        self.assertEqual(fields["buttonId"], "27")
+                        response = {"returnCode": 0, "data": {"channels": [{
+                            "gameId": 10014, "channelId": 200, "subChannels": [
+                                {"channelId": 201, "type": "video"},
+                                {"channelId": 202, "type": "text", "protocolType": 2,
+                                 "contentSourceGameId": 10014, "isRecommendReport": 1},
+                            ],
+                        }]}}
+                    elif path == "/game/listinfov2":
+                        self.assertEqual(fields["gameId"], "10014")
+                        self.assertEqual(fields["type"], "202")
+                        self.assertEqual(fields["protocolType"], "2")
+                        self.assertEqual(fields["fromIds"], "")
+                        self.assertEqual(fields["contentSourceGameId"], "10014")
+                        response = {"returnCode": -20011} if fail_feed else {
+                            "returnCode": 0, "data": {"list": [
+                                {"iInfoId": "1", "sTitle": "视频", "sIsVideo": 1},
+                                {"iInfoId": article_id, "sTitle": "模拟资讯", "algoType": "test-algo"},
+                            ]},
+                        }
+                    elif path == "/report/reportexposure":
+                        self.assertEqual(fields["infoIds"], article_id)
+                        self.assertEqual(fields["channelId"], "202")
+                        self.assertIn(fields["mode"], ("info_click", "info_view"))
+                        self.assertEqual(fields["position"], "1" if fields["mode"] == "info_click" else "")
+                        response = {"returnCode": 0}
+                    elif path == "/game/detailinfov2":
+                        self.assertEqual(fields["iInfoId"], article_id)
+                        self.assertEqual(fields["gameId"], "10014")
+                        self.assertEqual(fields["pos"], "2")
+                        self.assertEqual(fields["pos2"], "1")
+                        self.assertEqual(fields["apiVersion"], "1")
+                        self.assertEqual(fields["algoType"], "test-algo")
+                        self.assertEqual(fields["type"], "202")
+                        response = {"returnCode": 0, "data": {"sContent": "<p>模拟资讯</p>"}}
+                    elif path == "/game/inforeportapp":
+                        self.assertEqual(fields["iInfoIds"], article_id)
+                        action = json.loads(fields["infoAction"])
+                        self.assertEqual(action["user_action"], 3)
+                        self.assertEqual(action["sub_source"], 202)
+                        self.assertGreaterEqual(action["time_long"], 0)
+                        self.assertEqual(action["hasscrolled"], 0)
+                        reading_reported = True
+                        response = {"returnCode": 0}
+                    elif path == "/yoyo/dnf/actionreport":
+                        self.assertEqual(fields["actionId"], "043")
+                        self.assertTrue(reading_reported)
+                        action_reported = True
+                        response = {"returnCode": 0}
+                    elif path == "/yoyo/dnf/doactionincrexp":
+                        self.assertEqual(fields["actionId"], "043")
+                        self.assertTrue(confirm_task and reading_reported and action_reported)
+                        response = {"result": 0}
+                    else:
+                        raise AssertionError(f"Unexpected request: {path}")
+                    return HttpResponseData(status_code=200, content=json.dumps(response).encode(), headers={})
+
+                with patch("engine.direct_fetch", side_effect=fake_fetch), patch("engine.asyncio.sleep", new_callable=AsyncMock):
+                    result = await run_chronicle_automation(
+                        account={"uin": "12345678", "areaId": "1", "roleId": "mock-role",
+                                 "helperAuth": {"userId": "mock-helper", "token": "mock-token",
+                                                "uniqueRoleId": "mock-unique-role"}},
+                        activity_id="chronicle", activity_name="编年有礼",
+                        step_id="test", step_name="浏览内容",
+                        config={"reportBehaviors": True, "claimTasks": True,
+                                "claimSign": False, "claimLevelRewards": False},
+                        client=None, cookie_jar=CookieJar([]),
+                    )
+                if confirm_task:
+                    self.assertEqual(result["outcome"], "success", result["message"])
+                    self.assertIn("浏览1篇内容", result["rewards"][0])
+                    self.assertEqual(calls, [
+                        "/yoyo/dnf/getusertasklist", "/game/setting", "/game/newsconfig",
+                        "/game/listinfov2", "/report/reportexposure", "/game/detailinfov2",
+                        "/report/reportexposure", "/game/inforeportapp", "/yoyo/dnf/actionreport",
+                        "/yoyo/dnf/getusertasklist", "/yoyo/dnf/doactionincrexp",
+                    ])
+                else:
+                    self.assertEqual(result["outcome"], "not_qualified", result["message"])
+                    self.assertIn("浏览内容任务尚未完成", result["message"])
+                    self.assertNotIn("/yoyo/dnf/doactionincrexp", calls)
+                    self.assertEqual(action_reported, not fail_feed)
+
+
 if __name__ == "__main__":
     unittest.main()

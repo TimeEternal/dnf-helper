@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../data/services/activity_runner.dart';
 import '../data/services/auth_service.dart';
+import '../data/services/chronicle_engine.dart';
 import '../data/services/cloud_sync_service.dart';
 import '../data/services/config_store.dart';
 import '../data/services/cookie_jar_store.dart';
@@ -21,6 +22,12 @@ import '../domain/models/activity_models.dart';
 import '../domain/models/run_models.dart';
 
 const _uuid = Uuid();
+
+typedef SavedChroniclePartner = ({
+  AccountProfile account,
+  ChroniclePartnerInfo? info,
+  String? message,
+});
 
 class _AccountSession {
   _AccountSession({
@@ -48,6 +55,7 @@ class _AccountSession {
   late final DnfGameDataService gameData;
   AuthSnapshot? auth;
   Future<void>? refreshingAuth;
+  Future<SavedChroniclePartner>? queryingPartner;
   final logs = <RunLogEvent>[];
   int completedSteps = 0;
   int totalSteps = 0;
@@ -107,6 +115,8 @@ class AppController extends ChangeNotifier {
   bool _disposed = false;
   bool _refreshRemote = true;
   bool get accountBusy => _changingAccount || _login != null;
+  int _chroniclePartnerRevision = 0;
+  int get chroniclePartnerRevision => _chroniclePartnerRevision;
 
   String get activeAccountId => _active.id;
   AccountProfile get currentAccount => configStore.getAccount(activeAccountId);
@@ -146,6 +156,12 @@ class AppController extends ChangeNotifier {
   bool _accountInUse(String id) =>
       _running?.id == id || _dailyClaimAccountId == id;
   DateTime get _beijingTime => _now().toUtc().add(const Duration(hours: 8));
+
+  DateTime _dailyClaimTime(DateTime beijingDay) => DateTime.utc(
+    beijingDay.year,
+    beijingDay.month,
+    beijingDay.day,
+  ).add(Duration(seconds: settings.dailyClaimTimeSeconds));
 
   // Cloud hosting state
   final _cloudBusy = <String>{};
@@ -298,6 +314,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       final previous = await _sessionFor(id);
+      await previous.queryingPartner;
       await previous.refreshingAuth;
       final savedCookies = previous.cookieJar.getAllCookies();
       await previous.cookieJar.clear();
@@ -427,6 +444,7 @@ class AppController extends ChangeNotifier {
       return (ok: false, message: '该账号正在执行，请完成后再更新登录');
     }
     final session = await _sessionFor(target.id);
+    await session.queryingPartner;
     await session.refreshingAuth;
     final previousHelper = target.helperAuth;
     var helper = incoming.helperAuth ?? previousHelper;
@@ -460,6 +478,7 @@ class AppController extends ChangeNotifier {
     );
     _checkedAccounts.remove(session.id);
     _activate(session);
+    _chroniclePartnerRevision++;
     notifyListeners();
     return (
       ok: true,
@@ -479,6 +498,116 @@ class AppController extends ChangeNotifier {
     return session.refreshingAuth ??= _refreshSessionAuth(session);
   }
 
+  Future<ChroniclePartnerSession?> _prepareChroniclePartnerSession(
+    String id,
+  ) async {
+    final session = await _sessionFor(id);
+    await (session.refreshingAuth ??= _refreshSessionAuth(session));
+    final account = configStore.getAccount(id);
+    if (session.auth?.hasHelperAuth != true) return null;
+    final dzhu = session.cookieJar.getCookiesMapForUrl('https://dzhu.qq.com/');
+    final dnf = session.cookieJar.getCookiesMapForUrl('https://dnf.qq.com/');
+    return ChroniclePartnerSession(
+      account: account,
+      fetcher: session.client.fetch,
+      sessionOpenid: dzhu['appOpenid'] ?? dzhu['openid'] ?? dnf['openid'],
+      sessionAccessToken:
+          dzhu['accessToken'] ?? dzhu['access_token'] ?? dnf['access_token'],
+    );
+  }
+
+  Future<SavedChroniclePartner> loadSavedChroniclePartner(String id) async {
+    final account = configStore.getAccount(id);
+    if (account.helperAuth?.isValid != true) {
+      return (account: account, info: null, message: '尚未登录 DNF 助手');
+    }
+    if (accountBusy || _accountInUse(id) || _cloudBusy.contains(id)) {
+      return (account: account, info: null, message: '当前账号有任务执行中，请稍后刷新');
+    }
+    final session = await _sessionFor(id);
+    if (_disposed ||
+        accountBusy ||
+        _accountInUse(id) ||
+        _cloudBusy.contains(id) ||
+        !accounts.any((item) => item.id == id)) {
+      return (account: account, info: null, message: '当前账号暂时无法查询，请稍后刷新');
+    }
+    return session.queryingPartner ??= _querySavedChroniclePartner(
+      session,
+      account,
+    );
+  }
+
+  Future<SavedChroniclePartner> _querySavedChroniclePartner(
+    _AccountSession session,
+    AccountProfile account,
+  ) async {
+    try {
+      final prepared = await _prepareChroniclePartnerSession(session.id);
+      if (prepared == null) {
+        return (
+          account: configStore.getAccount(session.id),
+          info: null,
+          message: '请先刷新助手登录状态',
+        );
+      }
+      final result = await prepared.queryPartner();
+      return (
+        account: prepared.account,
+        info: result.info,
+        message: result.message,
+      );
+    } catch (_) {
+      return (account: account, info: null, message: '暂时无法查询，请稍后刷新');
+    } finally {
+      session.queryingPartner = null;
+    }
+  }
+
+  Future<({bool ok, String message})> bindSavedChroniclePartners(
+    String firstId,
+    String secondId,
+  ) async {
+    if (accountBusy ||
+        runInProgress ||
+        _cloudBusy.contains(firstId) ||
+        _cloudBusy.contains(secondId)) {
+      return (ok: false, message: '请等待当前任务结束后再绑定');
+    }
+    if (firstId == secondId ||
+        !accounts.any((account) => account.id == firstId) ||
+        !accounts.any((account) => account.id == secondId)) {
+      return (ok: false, message: '请选择两个已保存的不同 QQ 账号');
+    }
+    _changingAccount = true;
+    notifyListeners();
+    try {
+      await _sessions[firstId]?.queryingPartner;
+      await _sessions[secondId]?.queryingPartner;
+      final first = await _prepareChroniclePartnerSession(firstId);
+      if (first == null) {
+        return (
+          ok: false,
+          message: '${configStore.getAccount(firstId).displayName} 请先刷新助手登录状态',
+        );
+      }
+      final second = await _prepareChroniclePartnerSession(secondId);
+      if (second == null) {
+        return (
+          ok: false,
+          message: '${configStore.getAccount(secondId).displayName} 请先刷新助手登录状态',
+        );
+      }
+      return await bindChroniclePartners(first: first, second: second);
+    } catch (_) {
+      return (ok: false, message: '搭档绑定暂时失败，请稍后重试');
+    } finally {
+      _changingAccount = false;
+      _chroniclePartnerRevision++;
+      notifyListeners();
+    }
+  }
+
   Future<void> _refreshSessionAuth(_AccountSession session) async {
     try {
       session.auth = await session.authService.getAuthSnapshot();
@@ -496,8 +625,10 @@ class AppController extends ChangeNotifier {
     _changingAccount = true;
     notifyListeners();
     try {
+      await session.queryingPartner;
       await session.refreshingAuth;
       session.auth = await session.authService.logout();
+      _chroniclePartnerRevision++;
       _resetRoles();
     } finally {
       _changingAccount = false;
@@ -512,12 +643,14 @@ class AppController extends ChangeNotifier {
     final session = _active;
     _changingAccount = true;
     try {
+      await session.queryingPartner;
       await session.refreshingAuth;
       final previous = configStore.getAccount(session.id);
       final saved = await configStore.updateAccount(update(previous));
       if (saved.helperAuth?.token != previous.helperAuth?.token ||
           saved.helperAuth?.userId != previous.helperAuth?.userId) {
         await (session.refreshingAuth ??= _refreshSessionAuth(session));
+        _chroniclePartnerRevision++;
       } else {
         session.auth = session.auth?.withAccount(saved);
       }
@@ -561,9 +694,13 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> updateSettings(AppSettings Function(AppSettings) change) async {
-    final wasScheduled = settings.dailyClaimEnabled;
+    final previous = settings;
     await configStore.updateSettings(change);
-    if (wasScheduled != settings.dailyClaimEnabled) _updateDailyClaimSchedule();
+    if (previous.dailyClaimEnabled != settings.dailyClaimEnabled ||
+        previous.dailyClaimTimeSeconds != settings.dailyClaimTimeSeconds) {
+      _checkedAccounts.clear();
+      _updateDailyClaimSchedule();
+    }
     notifyListeners();
   }
 
@@ -813,17 +950,20 @@ class AppController extends ChangeNotifier {
     if (_disposed || !_initialized || !settings.dailyClaimEnabled) return;
     const checkInterval = Duration(minutes: 1);
     final now = _beijingTime;
-    final scheduledTime = DateTime.utc(now.year, now.month, now.day, 23);
-    final untilStart = scheduledTime.difference(now);
-    final delay = untilStart > Duration.zero && untilStart < checkInterval
-        ? untilStart
-        : checkInterval;
+    final scheduledTime = _dailyClaimTime(now);
+    final nextStart = now.isBefore(scheduledTime)
+        ? scheduledTime
+        : scheduledTime.add(const Duration(days: 1));
+    final untilStart = nextStart.difference(now);
+    final delay = untilStart < checkInterval ? untilStart : checkInterval;
     _dailyClaimTimer = Timer(delay, _updateDailyClaimSchedule);
   }
 
   String? get _dueDailyClaimDate {
     final now = _beijingTime;
-    return now.hour == 23 ? now.toIso8601String().substring(0, 10) : null;
+    return now.isBefore(_dailyClaimTime(now))
+        ? null
+        : now.toIso8601String().substring(0, 10);
   }
 
   Future<void> checkDailyClaims() async {
@@ -836,6 +976,8 @@ class AppController extends ChangeNotifier {
     }
     final date = _dueDailyClaimDate;
     if (date == null) return;
+    final scheduledTimeSeconds = settings.dailyClaimTimeSeconds;
+    final scheduledTimeLabel = settings.dailyClaimTimeLabel;
     final targets = activities;
     if (!targets.any(
       (activity) => activity.enabled && activity.enabledStepCount > 0,
@@ -863,6 +1005,7 @@ class AppController extends ChangeNotifier {
         if (_disposed ||
             accountBusy ||
             !settings.dailyClaimEnabled ||
+            settings.dailyClaimTimeSeconds != scheduledTimeSeconds ||
             _dueDailyClaimDate != date) {
           break;
         }
@@ -881,7 +1024,13 @@ class AppController extends ChangeNotifier {
             continue;
           }
           await (session.refreshingAuth ??= _refreshSessionAuth(session));
-          if (_disposed || accountBusy || _dueDailyClaimDate != date) break;
+          if (_disposed ||
+              accountBusy ||
+              !settings.dailyClaimEnabled ||
+              settings.dailyClaimTimeSeconds != scheduledTimeSeconds ||
+              _dueDailyClaimDate != date) {
+            break;
+          }
           if (session.auth?.loggedIn != true &&
               session.auth?.hasHelperAuth != true) {
             if (session.auth?.webState != ChannelAuthState.unknown &&
@@ -891,15 +1040,23 @@ class AppController extends ChangeNotifier {
             }
             continue;
           }
-          if (!await configStore.reserveDailyClaim(account.id, date) ||
+          if (!await configStore.reserveDailyClaim(
+                account.id,
+                date,
+                scheduledTimeSeconds: scheduledTimeSeconds,
+              ) ||
               _disposed) {
             continue;
           }
-          await _runTargets(session, targets, scheduled: true);
+          await _runTargets(
+            session,
+            targets,
+            scheduledTimeLabel: scheduledTimeLabel,
+          );
         } catch (error) {
           await session?.logger.logApp(
             'DAILY_CLAIM',
-            '23:00 定时领取失败（${error.runtimeType}）',
+            '$scheduledTimeLabel 定时领取失败（${error.runtimeType}）',
           );
         } finally {
           _dailyClaimAccountId = null;
@@ -926,7 +1083,7 @@ class AppController extends ChangeNotifier {
   Future<void> _runTargets(
     _AccountSession session,
     List<ActivityConfig> targets, {
-    bool scheduled = false,
+    String? scheduledTimeLabel,
   }) async {
     final runSettings = configStore.getSettings(session.id);
     _running = session;
@@ -944,7 +1101,9 @@ class AppController extends ChangeNotifier {
       await session.refreshingAuth;
       final account = configStore.getAccount(session.id);
       await session.logger.startRunLog(
-        scheduled ? '23:00 本地定时领取' : 'DNF Helper Run',
+        scheduledTimeLabel == null
+            ? 'DNF Helper Run'
+            : '$scheduledTimeLabel 本地定时领取',
       );
       final summary = await runActivitiesBatch(
         account: account,
@@ -987,7 +1146,7 @@ class AppController extends ChangeNotifier {
       _running = null;
       _cancelToken = null;
       notifyListeners();
-      if (!scheduled) unawaited(checkDailyClaims());
+      if (scheduledTimeLabel == null) unawaited(checkDailyClaims());
     }
   }
 

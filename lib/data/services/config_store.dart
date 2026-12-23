@@ -241,10 +241,17 @@ class ConfigStore {
         (lastDate == null || lastDate.compareTo(date) < 0);
   }
 
-  Future<bool> reserveDailyClaim(String id, String date) async {
+  Future<bool> reserveDailyClaim(
+    String id,
+    String date, {
+    required int scheduledTimeSeconds,
+  }) async {
     var reserved = false;
     await _commit((data) {
-      if (!dailyClaimPending(id, date)) return data;
+      if (!dailyClaimPending(id, date) ||
+          data.settings.dailyClaimTimeSeconds != scheduledTimeSeconds) {
+        return data;
+      }
       reserved = true;
       return data.copyWith(
         accounts: {

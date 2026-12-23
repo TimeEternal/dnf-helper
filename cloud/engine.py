@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.cookies import SimpleCookie
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import quote, unquote, urlencode, urljoin, urlparse, parse_qs, urlunparse
 from zoneinfo import ZoneInfo
 
@@ -1244,6 +1244,204 @@ def extract_unique_role_id_from_payload(
     return matches[0][0]
 
 
+def _content_response_ok(response: dict[str, Any]) -> bool:
+    value = response.get("returnCode")
+    return _as_int(value if value is not None else response.get("result")) == 0
+
+
+def _content_objects(value: Any) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _content_positive_id(value: Any) -> Optional[str]:
+    text = str(value) if value is not None else ""
+    if re.fullmatch(r"[0-9]+", text) and 0 < int(text) <= 2**63 - 1:
+        return text
+    return None
+
+
+def _content_news_button_id(
+    settings: dict[str, Any], game_id: str, sub_game_id: str
+) -> Optional[str]:
+    data = settings.get("data")
+    if not _content_response_ok(settings) or not isinstance(data, dict):
+        return None
+    game = next((item for item in _content_objects(data.get("games"))
+                 if str(item.get("id")) == game_id), None)
+    if game is None:
+        return None
+    menu = game.get("menuInfo")
+    if isinstance(menu, str):
+        try:
+            menu = json.loads(menu)
+        except json.JSONDecodeError:
+            return None
+    eligible = [item for item in _content_objects(menu)
+                if str(item.get("btnGameId") or 0) in ("0", game_id, sub_game_id)]
+    news = next((item for item in eligible if _as_int(item.get("type")) == 10002), {})
+    button_id = _as_int(news.get("buttonId"))
+    if button_id is not None and button_id >= 0:
+        return str(button_id)
+    if (not eligible or game.get("menu") is False
+            or any(_as_int(item.get("type")) == 10010 for item in eligible)):
+        return "0"
+    return None
+
+
+@dataclass(frozen=True)
+class _ContentChannel:
+    id: str
+    parent_id: str
+    position: int
+    protocol_type: int
+    source_game_id: int
+    additional_channel: str
+    report_view: bool
+
+
+def _content_text_channels(response: dict[str, Any], sub_game_id: str) -> list[_ContentChannel]:
+    data = response.get("data")
+    if not _content_response_ok(response) or not isinstance(data, dict):
+        return []
+    channels: list[_ContentChannel] = []
+    for parent in _content_objects(data.get("channels")):
+        if str(parent.get("gameId")) != sub_game_id:
+            continue
+        sub_channels = _content_objects(parent.get("subChannels"))
+        items = sub_channels or [parent]
+        positions = ([1] if len(items) > 1 else []) + [
+            i for i in range(len(items)) if i != 1
+        ]
+        for position in positions:
+            channel = items[position]
+            channel_id = _content_positive_id(channel.get("channelId"))
+            protocol = _as_int(channel.get("protocolType")) or 0
+            if not channel_id or channel.get("type") != "text" or protocol not in (0, 2, 4):
+                continue
+            channels.append(_ContentChannel(
+                id=channel_id,
+                parent_id=(_content_positive_id(parent.get("channelId")) or "") if sub_channels else "",
+                position=position,
+                protocol_type=protocol,
+                source_game_id=_as_int(channel.get("contentSourceGameId")) or 0,
+                additional_channel=_content_positive_id(channel.get("additionalChan")) or "",
+                report_view=(_as_int(channel.get("isRecommendReport")) or 0) > 0,
+            ))
+    return channels
+
+
+def _is_content_text_article(item: dict[str, Any]) -> bool:
+    return bool(
+        _content_positive_id(item.get("iInfoId"))
+        and str(item.get("sTitle") or "").strip()
+        and (_as_int(item.get("sIsVideo")) or 0) == 0
+        and item.get("sIsRedirect") is not True
+        and str(item.get("sIsRedirect", 0)) != "1"
+        and not isinstance(item.get("moment"), dict)
+        and not str(item.get("buttonInfo") or "").strip()
+        and item.get("sInfoType") != "kolUser"
+    )
+
+
+async def _browse_chronicle_content(
+    native_post: Callable[[str, dict[str, str]], Awaitable[dict[str, Any]]],
+    game_id: str,
+    sub_game_id: str,
+    on_sub_log: Optional[Callable[[str, str], None]],
+) -> bool:
+    """Load an actual text article and send the Android information-page records."""
+    def log(level: str, message: str) -> None:
+        if on_sub_log:
+            on_sub_log(level, f"编年行为[浏览内容] {message}")
+
+    def code(response: dict[str, Any]) -> Any:
+        return response.get("returnCode", response.get("result", "未知"))
+
+    try:
+        settings = await native_post("/game/setting", {
+            "md5": "", "lastLoginTime": "0", "apiVersion": "5",
+        })
+        button_id = _content_news_button_id(settings, game_id, sub_game_id)
+        if button_id is None:
+            log("warn", f"未取得资讯首页菜单（ret={code(settings)}）")
+            return False
+        news = await native_post("/game/newsconfig", {"gameId": game_id, "buttonId": button_id})
+        channels = _content_text_channels(news, sub_game_id)
+        if not channels:
+            log("warn", f"未找到当前游戏的内容频道（ret={code(news)}）")
+            return False
+
+        for channel in channels[:3]:
+            params = {"gameId": sub_game_id, "type": channel.id, "page": "1", "pos1": "0"}
+            if channel.source_game_id > 0:
+                params["contentSourceGameId"] = str(channel.source_game_id)
+            if channel.protocol_type == 2:
+                params.update({"fromIds": "", "protocolType": str(channel.protocol_type)})
+            else:
+                params.update({"chanType": "text", "parentType": channel.parent_id, "pos": "0"})
+                if channel.position > 0:
+                    params["pos2"] = str(channel.position)
+                if channel.additional_channel:
+                    params["additionalChan"] = channel.additional_channel
+            feed = await native_post("/game/listinfov2", params)
+            data = feed.get("data")
+            if not _content_response_ok(feed) or not isinstance(data, dict) or not isinstance(data.get("list"), list):
+                log("warn", f"资讯列表查询失败（频道 {channel.id}，ret={code(feed)}）")
+                continue
+            selected = next(
+                ((position, item) for position, item in enumerate(data["list"])
+                 if isinstance(item, dict) and _is_content_text_article(item)),
+                None,
+            )
+            if selected is None:
+                continue
+            position, article = selected
+            article_id = str(article["iInfoId"])
+            exposure = {"topicId": "0", "momentIds": "", "channelId": channel.id, "infoIds": article_id}
+            click = await native_post("/report/reportexposure", {
+                **exposure, "mode": "info_click", "position": str(position),
+            })
+            log("info", f"资讯点击记录（ret={code(click)}）")
+
+            reading_start = time.monotonic()
+            detail = await native_post("/game/detailinfov2", {
+                "iInfoId": article_id, "gameId": sub_game_id, "pos": str(position + 1),
+                "apiVersion": "1", "algoType": str(article.get("algoType") or ""),
+                "recommendId": str(article.get("recommendId") or ""),
+                "taskId": str(article.get("taskId") or ""), "pos1": "0",
+                "pos2": str(channel.position), "type": channel.id,
+            })
+            content = detail.get("data")
+            if (not _content_response_ok(detail) or not isinstance(content, dict)
+                    or not str(content.get("sContent") or "").strip()):
+                log("warn", f"未取得内容正文（ret={code(detail)}）")
+                continue
+            log("info", f"已读取资讯正文（频道 {channel.id}，内容 {article_id}）")
+            await asyncio.sleep(5)
+            elapsed_ms = int((time.monotonic() - reading_start) * 1000)
+            if channel.report_view:
+                view = await native_post("/report/reportexposure", {
+                    **exposure, "mode": "info_view", "position": "",
+                })
+                log("info", f"内容查看记录（ret={code(view)}）")
+            read = await native_post("/game/inforeportapp", {
+                "iInfoIds": article_id,
+                "infoAction": json.dumps({
+                    "user_action": 3, "sub_source": int(channel.id),
+                    "time_long": elapsed_ms,
+                    "contentheight": 0, "maxreadheight": 0, "hasscrolled": 0,
+                    "complete": 1, "sub_ch": 1,
+                }, separators=(",", ":")),
+            })
+            log("info" if _content_response_ok(read) else "warn", f"内容阅读记录（ret={code(read)}）")
+            return True
+        log("warn", "所查频道未取得可浏览的图文正文")
+        return False
+    except Exception as exc:
+        log("warn", f"内容查询异常（{type(exc).__name__}）")
+        return False
+
+
 async def run_chronicle_automation(
     *,
     account: dict[str, Any],
@@ -1327,6 +1525,10 @@ async def run_chronicle_automation(
         base_headers["Cookie"] = kc_cookie_hdr
 
     sub_game_id = str(helper.get("cGameId") or "").strip() or K_CHRONICLE_SUB_GAME_ID
+    account_id = str(account.get("id") or "default")
+    native_client_id = hashlib.sha256(
+        f"dnf-helper-native:{account_id}:{user_id}".encode("utf-8")
+    ).hexdigest()[:32]
 
     async def native_post(sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
         payload: dict[str, str] = {
@@ -1334,6 +1536,8 @@ async def run_chronicle_automation(
             "token": token,
             "cGameId": K_CHRONICLE_GAME_ID,
             "cCurrentGameId": sub_game_id,
+            "cDeviceId": native_client_id,
+            "cChannelId": "2",
             "gameId": K_CHRONICLE_GAME_ID,
             "cLoginType": "1",
             "cSystem": "android",
@@ -1510,11 +1714,21 @@ async def run_chronicle_automation(
                         return mid
         return None
 
-    async def execute_native_behavior(task: dict[str, Any]) -> None:
+    def is_content_browse_task(task: dict[str, Any]) -> bool:
+        return _as_int(task.get("mActionId")) == 43 or bool(
+            re.search(r"(?:浏览|阅读).*(?:内容|文章|资讯)", str(task.get("name") or ""))
+        )
+
+    async def execute_native_behavior(task: dict[str, Any]) -> bool:
         name = str(task.get("name") or "")
         action_id = str(task.get("mActionId") or "")
 
-        if re.search(r"排行", name):
+        if is_content_browse_task(task):
+            if not await _browse_chronicle_content(
+                native_post, K_CHRONICLE_GAME_ID, sub_game_id, on_sub_log,
+            ):
+                return False
+        elif re.search(r"排行", name):
             loc_res = await yoyo_post("/share/getalllocations")
             prof_res = await yoyo_post("/share/getlbsprofessionlist", {"gameId": K_CHRONICLE_GAME_ID})
             loc_list = loc_res.get("data") if isinstance(loc_res.get("data"), list) else []
@@ -1623,21 +1837,10 @@ async def run_chronicle_automation(
                         f"编年行为[浏览动态] => momentId={mid}, ret={det.get('returnCode') or det.get('result') or 'ok'}",
                     )
             else:
-                info_list = await native_post("/game/listinfov2", {"page": "1", "pageSize": "10", "type": "0"})
-                data = info_list.get("data")
-                arr = data.get("list") if isinstance(data, dict) and isinstance(data.get("list"), list) else []
-                first = arr[0] if arr and isinstance(arr[0], dict) else {}
-                info_id = str(first.get("iInfoId") or first.get("infoId") or first.get("id") or "")
-                det = (
-                    await native_post("/game/infocolumndetail", {"infoId": info_id, "iInfoId": info_id})
-                    if info_id
-                    else info_list
-                )
-                if on_sub_log:
-                    on_sub_log(
-                        "info",
-                        f"编年行为[浏览资讯] => infoId={info_id or 'list'}, ret={det.get('returnCode') or det.get('result') or 'ok'}",
-                    )
+                if not await _browse_chronicle_content(
+                    native_post, K_CHRONICLE_GAME_ID, sub_game_id, on_sub_log,
+                ):
+                    return False
 
         if action_id:
             rep = await yoyo_post("/dnf/actionreport", {"actionId": action_id})
@@ -1649,6 +1852,7 @@ async def run_chronicle_automation(
                     "info",
                     f"编年上报 actionreport【{name or action_id}】(actionId={action_id}) => ret={rep_code}{extra_msg}",
                 )
+        return True
 
     def extract_tasks(res_obj: dict[str, Any]) -> list[dict[str, Any]]:
         data = res_obj.get("data")
@@ -1665,6 +1869,8 @@ async def run_chronicle_automation(
     claimed_exp_count = 0
     claimed_gift_count = 0
     reported_count = 0
+    pending_content_task = False
+    pending_content_reward = False
 
     try:
         task_res = await yoyo_post("/dnf/getusertasklist")
@@ -1700,9 +1906,12 @@ async def run_chronicle_automation(
                 and str(t.get("mActionId") or "").strip() != "001"
                 and not re.search(r"签到|地下城|登录游戏|在线|通关", str(t.get("name") or ""))
             ]
+            content_reported = False
             for t in unfinished:
-                await execute_native_behavior(t)
-                reported_count += 1
+                if await execute_native_behavior(t):
+                    reported_count += 1
+                    if is_content_browse_task(t):
+                        content_reported = True
                 await asyncio.sleep(0.6)
 
             if unfinished:
@@ -1710,6 +1919,17 @@ async def run_chronicle_automation(
                 refreshed_list = extract_tasks(refreshed)
                 if refreshed_list:
                     tasks = refreshed_list
+                # Allow the activity service to process the reading record.
+                if content_reported:
+                    for seconds in (1, 2):
+                        if not any(is_content_browse_task(t) and _as_int(t.get("mStatus")) == 0
+                                   for t in tasks):
+                            break
+                        await asyncio.sleep(seconds)
+                        next_tasks = extract_tasks(await yoyo_post("/dnf/getusertasklist"))
+                        if next_tasks:
+                            tasks = next_tasks
+                if tasks:
                     for u in unfinished:
                         uid = str(u.get("mActionId") or "")
                         after = next((t for t in tasks if str(t.get("mActionId") or "") == uid), None)
@@ -1718,6 +1938,10 @@ async def run_chronicle_automation(
                                 "warn",
                                 f"编年任务【{after.get('name') or uid}】(actionId={uid}) 上报后状态仍为 mStatus={after.get('mStatus')}",
                             )
+            pending_content_task = any(
+                is_content_browse_task(task) and _as_int(task.get("mStatus")) == 0
+                for task in tasks
+            )
 
         sign_task_claimed = False
         if config.get("claimTasks", True):
@@ -1741,6 +1965,8 @@ async def run_chronicle_automation(
                         if on_sub_log:
                             on_sub_log("success", f"编年领经验成功：【{name}】+{m_exp}")
                     else:
+                        if is_content_browse_task(t):
+                            pending_content_reward = True
                         if on_sub_log:
                             on_sub_log(
                                 "info",
@@ -1935,18 +2161,25 @@ async def run_chronicle_automation(
                             await asyncio.sleep(0.55)
 
         total_claimed = claimed_exp_count + claimed_gift_count
+        message = (
+            f"编年有礼 4.0 完成：上报 {reported_count} 项行为，领取 {claimed_exp_count} 项经验、{claimed_gift_count} 个礼包"
+            if total_claimed > 0
+            else f"编年有礼 4.0 今日暂无更多可领奖励（已上报 {reported_count} 项行为）"
+        )
+        if pending_content_task:
+            message += "；浏览内容任务尚未完成"
+        if pending_content_reward:
+            message += "；浏览内容经验尚未领取"
         return {
             "stepId": step_id,
             "stepName": step_name,
             "activityId": activity_id,
             "activityName": activity_name,
-            "outcome": "success" if total_claimed > 0 else "already_claimed",
-            "retCode": "0",
-            "message": (
-                f"编年有礼 4.0 完成：上报 {reported_count} 项行为，领取 {claimed_exp_count} 项经验、{claimed_gift_count} 个礼包"
-                if total_claimed > 0
-                else f"编年有礼 4.0 今日暂无更多可领奖励（已上报 {reported_count} 项行为）"
+            "outcome": "success" if total_claimed > 0 else (
+                "not_qualified" if pending_content_task or pending_content_reward else "already_claimed"
             ),
+            "retCode": "0",
+            "message": message,
             "rewards": rewards,
             "rawPreview": f"reported={reported_count}, exp={claimed_exp_count}, gifts={claimed_gift_count}",
             "durationMs": int((time.monotonic() - t0) * 1000),
