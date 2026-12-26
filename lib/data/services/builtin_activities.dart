@@ -6,18 +6,21 @@ const List<DnfPresetPortal> kDnfPresetPortals = [
     description: 'WeGame 嘉年华：见面礼、每日分享、游园会任务硬币与抽奖',
     url: 'https://dnf.qq.com/cp/a20261102wegame/index.html',
     category: '官网活动',
+    expiresAt: '2026-12-23',
   ),
   DnfPresetPortal(
     name: '嘉年华官网活动 (12.25止)',
     description: '2026 嘉年华官网签到、每日活跃好礼与累抽奖励',
     url: 'https://dnf.qq.com/cp/celebration/index.html',
     category: '官网活动',
+    expiresAt: '2026-12-25',
   ),
   DnfPresetPortal(
     name: '井盖杯挑战赛 (12.27止)',
     description: '井盖杯每日/每周任务经验与等级奖励',
     url: 'https://dnf.qq.com/cp/a20261126covers/index.html',
     category: '官网活动',
+    expiresAt: '2026-12-27',
   ),
   DnfPresetPortal(
     name: '心悦嘉年华 (12.23止)',
@@ -25,6 +28,7 @@ const List<DnfPresetPortal> kDnfPresetPortals = [
     url:
         'https://act.xinyue.qq.com/tgclub/act/a6f3873f0b9f4413281172a59c288c8ec/index.html?closeTgclubTopBar=1',
     category: '心悦',
+    expiresAt: '2026-12-23',
   ),
   DnfPresetPortal(
     name: '心悦赏光杯 (12.25止)',
@@ -32,6 +36,7 @@ const List<DnfPresetPortal> kDnfPresetPortals = [
     url:
         'https://act.xinyue.qq.com/tgclub/act/a7877647d51d64ca89201267262319f7c/index.html?closeTgclubTopBar=1',
     category: '心悦',
+    expiresAt: '2026-12-25',
   ),
   DnfPresetPortal(
     name: '心悦特权专区 (长期)',
@@ -45,12 +50,14 @@ const List<DnfPresetPortal> kDnfPresetPortals = [
     url:
         'https://act.gbot.qq.com/gbot/act/a28ce67a73a8847e6ac715be7ae1b1a74/index.html',
     category: '联动活动',
+    expiresAt: '2026-12-29',
   ),
   DnfPresetPortal(
     name: '卡赞联动奖励 (12.31止)',
     description: '预约卡赞领取 DNF 联动称号宠物与疲劳药',
     url: 'https://kazan.qq.com/act/a20251210milestone/',
     category: '联动活动',
+    expiresAt: '2026-12-31',
   ),
   DnfPresetPortal(
     name: 'DNF × START (长期)',
@@ -74,6 +81,11 @@ const List<DnfPresetPortal> kDnfPresetPortals = [
   ),
 ];
 
+List<DnfPresetPortal> activePresetPortals([DateTime? now]) {
+  final current = now ?? DateTime.now();
+  return kDnfPresetPortals.where((p) => !p.isExpiredAt(current)).toList();
+}
+
 List<ActivityConfig> createBuiltinActivities(String now) {
   const x6m5 = 'https://x6m5.ams.game.qq.com/ide/';
   const commIde = 'https://comm.ams.game.qq.com/ide/';
@@ -86,6 +98,7 @@ List<ActivityConfig> createBuiltinActivities(String now) {
       category: '官网活动',
       url: 'https://dnf.qq.com/cp/a20261102wegame/index.html',
       enabled: true,
+      expiresAt: '2026-12-23',
       createdAt: now,
       updatedAt: now,
       steps: const [
@@ -212,6 +225,7 @@ List<ActivityConfig> createBuiltinActivities(String now) {
       category: '官网活动',
       url: 'https://dnf.qq.com/cp/celebration/index.html',
       enabled: true,
+      expiresAt: '2026-12-25',
       createdAt: now,
       updatedAt: now,
       steps: const [
@@ -340,6 +354,7 @@ List<ActivityConfig> createBuiltinActivities(String now) {
       category: '官网活动',
       url: 'https://dnf.qq.com/cp/a20261126covers/index.html',
       enabled: true,
+      expiresAt: '2026-12-27',
       createdAt: now,
       updatedAt: now,
       steps: const [
@@ -560,6 +575,7 @@ List<ActivityConfig> createBuiltinActivities(String now) {
       url:
           'https://act.gbot.qq.com/gbot/act/a28ce67a73a8847e6ac715be7ae1b1a74/index.html',
       enabled: true,
+      expiresAt: '2026-12-29',
       createdAt: now,
       updatedAt: now,
       steps: const [

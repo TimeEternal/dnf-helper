@@ -6,13 +6,15 @@ import '../../domain/models/activity_models.dart';
 import '../../domain/models/run_models.dart';
 import 'builtin_activities.dart';
 
-const int kDataVersion = 5;
+const int kDataVersion = 6;
 const int _builtinRulesVersion = 4;
 
 class ConfigStore {
-  ConfigStore({required this.filePath});
+  ConfigStore({required this.filePath, DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   final String filePath;
+  final DateTime Function() _now;
   late PersistedData _data;
   Future<void>? _initializing;
   Future<void> _writes = Future.value();
@@ -26,8 +28,44 @@ class ConfigStore {
 
   Future<void> init() => _initializing ??= _init();
 
+  static Map<String, String?> _builtinExpiryMap(
+    List<ActivityConfig> builtins,
+  ) => {for (final a in builtins) a.id: a.expiresAt};
+
+  static ActivityConfig _hydrateLegacyExpiry(
+    ActivityConfig activity,
+    Map<String, String?> builtinExpiryById,
+    DateTime currentNow,
+  ) {
+    final normalized = normalizeActivityExpiresAt(activity.expiresAt);
+    if (normalized != null) {
+      return normalized == activity.expiresAt
+          ? activity
+          : activity.copyWith(expiresAt: normalized);
+    }
+    final builtinExpiry = builtinExpiryById[activity.id];
+    if (builtinExpiry != null && builtinExpiry.isNotEmpty) {
+      return activity.copyWith(expiresAt: builtinExpiry);
+    }
+    final inferred = inferActivityExpiresAtFromName(
+      activity.name,
+      referenceIso: activity.createdAt.isNotEmpty
+          ? activity.createdAt
+          : activity.updatedAt,
+      fallbackNow: currentNow,
+    );
+    if (inferred != null) {
+      return activity.copyWith(expiresAt: inferred);
+    }
+    return activity;
+  }
+
   Future<void> _init() async {
-    final builtins = createBuiltinActivities(DateTime.now().toIso8601String());
+    final currentNow = _now();
+    final builtins = createBuiltinActivities(currentNow.toIso8601String());
+    final activeBuiltins = builtins
+        .where((a) => !a.isExpiredAt(currentNow))
+        .toList();
     final file = File(filePath);
     if (!await file.exists()) {
       _data = PersistedData(
@@ -36,7 +74,7 @@ class ConfigStore {
         legacyCookieAccountId: 'default',
         accounts: const {'default': SavedAccount(profile: AccountProfile())},
         settings: const AppSettings(),
-        activities: builtins,
+        activities: activeBuiltins,
       );
       await _persist(_data);
       return;
@@ -44,7 +82,7 @@ class ConfigStore {
 
     final contents = await file.readAsString();
     try {
-      await _load(contents, builtins);
+      await _load(contents, builtins, currentNow);
     } on FormatException {
       _data = PersistedData(
         version: kDataVersion,
@@ -52,12 +90,16 @@ class ConfigStore {
         legacyCookieAccountId: 'default',
         accounts: const {'default': SavedAccount(profile: AccountProfile())},
         settings: const AppSettings(),
-        activities: builtins,
+        activities: activeBuiltins,
       );
     }
   }
 
-  Future<void> _load(String contents, List<ActivityConfig> builtins) async {
+  Future<void> _load(
+    String contents,
+    List<ActivityConfig> builtins,
+    DateTime currentNow,
+  ) async {
     final decoded = jsonDecode(contents);
     if (decoded is! Map<String, dynamic>) throw const FormatException('配置格式错误');
     final rawVersion = decoded['version'];
@@ -75,6 +117,27 @@ class ConfigStore {
         ...builtins,
         ...activities.where((a) => !a.isTemplate && !builtinIds.contains(a.id)),
       ];
+    }
+    var changedActivities = false;
+    if (version < kDataVersion) {
+      final builtinExpiries = _builtinExpiryMap(builtins);
+      activities = [
+        for (final a in activities)
+          () {
+            final hydrated = _hydrateLegacyExpiry(
+              a,
+              builtinExpiries,
+              currentNow,
+            );
+            if (hydrated.expiresAt != a.expiresAt) changedActivities = true;
+            return hydrated;
+          }(),
+      ];
+    }
+    final beforePrune = activities.length;
+    activities = activities.where((a) => !a.isExpiredAt(currentNow)).toList();
+    if (activities.length != beforePrune) {
+      changedActivities = true;
     }
 
     final global = _readSettings(decoded['settings']);
@@ -116,7 +179,7 @@ class ConfigStore {
       settings: _globalSettings(global),
       activities: activities,
     );
-    if (version < kDataVersion) await _persist(_data);
+    if (version < kDataVersion || changedActivities) await _persist(_data);
   }
 
   static AccountProfile _readProfile(Object? value) {
@@ -279,14 +342,48 @@ class ConfigStore {
     return getActivities();
   }
 
+  Future<({List<ActivityConfig> activities, List<ActivityConfig> removed})>
+  purgeExpiredActivities({DateTime? now}) async {
+    final currentNow = now ?? _now();
+    var removed = <ActivityConfig>[];
+    await _commit((data) {
+      final expired = <ActivityConfig>[];
+      final active = <ActivityConfig>[];
+      for (final a in data.activities) {
+        if (a.isExpiredAt(currentNow)) {
+          expired.add(a);
+        } else {
+          active.add(a);
+        }
+      }
+      if (expired.isEmpty) return data;
+      removed = expired;
+      return data.copyWith(activities: active);
+    });
+    return (
+      activities: getActivities(),
+      removed: List<ActivityConfig>.unmodifiable(removed),
+    );
+  }
+
   Future<List<ActivityConfig>> upsertActivity(ActivityConfig activity) =>
       _changeActivities((activities) {
-        final now = DateTime.now().toIso8601String();
+        final currentNow = _now();
+        final now = currentNow.toIso8601String();
+        final normalizedExpiry = normalizeActivityExpiresAt(activity.expiresAt);
         final normalized = activity.copyWith(
+          expiresAt: normalizedExpiry,
+          clearExpiresAt: normalizedExpiry == null,
           createdAt: activity.createdAt.isEmpty ? now : activity.createdAt,
           updatedAt: now,
         );
-        final list = [...activities];
+        final list = activities
+            .where((a) => !a.isExpiredAt(currentNow))
+            .toList();
+        if (normalized.isExpiredAt(currentNow)) {
+          list.removeWhere((a) => a.id == normalized.id);
+          return list;
+        }
         final idx = list.indexWhere((a) => a.id == normalized.id);
         if (idx >= 0) {
           list[idx] = normalized;
@@ -302,22 +399,28 @@ class ConfigStore {
 
   Future<List<ActivityConfig>> toggleActivity(String id, bool enabled) =>
       _changeActivities((activities) {
-        final now = DateTime.now().toIso8601String();
+        final currentNow = _now();
+        final now = currentNow.toIso8601String();
         return [
           for (final a in activities)
-            a.id == id ? a.copyWith(enabled: enabled, updatedAt: now) : a,
+            if (!a.isExpiredAt(currentNow))
+              a.id == id ? a.copyWith(enabled: enabled, updatedAt: now) : a,
         ];
       });
 
   Future<List<ActivityConfig>> importActivities(
     List<ActivityConfig> incoming,
   ) => _changeActivities((activities) {
-    final now = DateTime.now().toIso8601String();
-    final list = [...activities];
+    final currentNow = _now();
+    final now = currentNow.toIso8601String();
+    final builtinExpiries = _builtinExpiryMap(createBuiltinActivities(now));
+    final list = activities.where((a) => !a.isExpiredAt(currentNow)).toList();
     for (final item in incoming) {
       if (item.id.isEmpty || item.name.isEmpty) continue;
-      final sanitized = item.copyWith(
-        createdAt: item.createdAt.isEmpty ? now : item.createdAt,
+      final hydrated = _hydrateLegacyExpiry(item, builtinExpiries, currentNow);
+      if (hydrated.isExpiredAt(currentNow)) continue;
+      final sanitized = hydrated.copyWith(
+        createdAt: hydrated.createdAt.isEmpty ? now : hydrated.createdAt,
         updatedAt: now,
       );
       final idx = list.indexWhere((a) => a.id == sanitized.id);
@@ -333,17 +436,28 @@ class ConfigStore {
   Future<List<ActivityConfig>> applyCloudActivities(
     List<ActivityConfig> cloudActivities,
   ) {
-    final valid = cloudActivities
+    final rawValid = cloudActivities
         .where((a) => a.id.isNotEmpty && a.name.isNotEmpty)
         .toList();
-    if (valid.isEmpty) return Future.value(getActivities());
+    if (rawValid.isEmpty) return Future.value(getActivities());
     return _changeActivities((activities) {
+      final currentNow = _now();
+      final builtinExpiries = _builtinExpiryMap(
+        createBuiltinActivities(currentNow.toIso8601String()),
+      );
+      final valid = rawValid
+          .map((a) => _hydrateLegacyExpiry(a, builtinExpiries, currentNow))
+          .where((a) => !a.isExpiredAt(currentNow))
+          .toList();
       final enabled = {for (final a in activities) a.id: a.enabled};
       final cloudIds = valid.map((a) => a.id).toSet();
       return [
         for (final a in valid) a.copyWith(enabled: enabled[a.id] ?? a.enabled),
         for (final a in activities)
-          if (a.id.startsWith('captured-') && !cloudIds.contains(a.id)) a,
+          if (a.id.startsWith('captured-') &&
+              !cloudIds.contains(a.id) &&
+              !a.isExpiredAt(currentNow))
+            a,
       ];
     });
   }

@@ -28,6 +28,7 @@ from iyuu import (
 )
 from storage import (
     CloudStorage,
+    filter_expired_activities,
     mask_token,
     validate_activities_payload,
 )
@@ -87,6 +88,13 @@ class CloudRuntime:
 
     def sync_scheduler(self) -> None:
         self.scheduler.remove_all_jobs()
+        self.scheduler.add_job(
+            self._purge_expired_job,
+            trigger=CronTrigger(hour=0, minute=1, timezone=TZ_SHANGHAI),
+            id="purge_expired_activities",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
         cfg = self.storage.get_config()
         if not cfg.get("scheduleEnabled", True):
             logger.info("Scheduled hosting disabled.")
@@ -110,10 +118,21 @@ class CloudRuntime:
     def get_next_run_times(self) -> list[str]:
         out: list[str] = []
         for job in self.scheduler.get_jobs():
+            if not str(getattr(job, "id", "")).startswith("daily_claim_"):
+                continue
             nxt = getattr(job, "next_run_time", None)
             if nxt is not None:
                 out.append(nxt.astimezone(TZ_SHANGHAI).strftime("%Y-%m-%d %H:%M:%S"))
         return sorted(out)
+
+    async def _purge_expired_job(self) -> None:
+        removed = await self.storage.purge_expired_activities()
+        if removed:
+            logger.info(
+                "Auto-purged %d expired activities: %s",
+                len(removed),
+                ", ".join(str(a.get("name") or a.get("id") or "") for a in removed),
+            )
 
     async def _scheduled_job(self) -> None:
         await self.run_hosted_accounts(trigger="schedule")
@@ -135,6 +154,7 @@ class CloudRuntime:
             account_reports: list[dict[str, Any]] = []
             entries_with_reports: list[tuple[dict[str, Any], dict[str, Any]]] = []
             try:
+                await self.storage.purge_expired_activities()
                 cfg = self.storage.get_config()
                 activities_doc = self.storage.get_activities_doc()
                 activities = activities_doc.get("activities") or []
@@ -364,6 +384,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
 
     @app.get("/api/activities")
     async def get_public_activities() -> dict[str, Any]:
+        await runtime.storage.purge_expired_activities()
         doc = runtime.storage.get_activities_doc()
         return {"ok": True, **doc}
 
@@ -371,6 +392,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
 
     @app.get("/api/status", dependencies=[Depends(require_api_key)])
     async def get_status() -> dict[str, Any]:
+        await runtime.storage.purge_expired_activities()
         cfg = runtime.storage.get_config()
         act_doc = runtime.storage.get_activities_doc()
         accounts = runtime.storage.list_accounts_sanitized()
@@ -596,8 +618,20 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     async def put_activities(payload: Any = Body(...)) -> dict[str, Any]:
         try:
             validated = validate_activities_payload(payload)
-            doc = await runtime.storage.set_activities(validated, source="custom")
-            return {"ok": True, "message": f"已发布 {len(validated)} 项活动到云端", **doc}
+            active, removed = filter_expired_activities(
+                validated,
+                now=runtime.storage.current_time(),
+            )
+            if not active:
+                raise ValueError("上传的活动均已过期，未保存")
+            doc = await runtime.storage.set_activities(active, source="custom")
+            suffix = f"（已自动清理 {len(removed)} 项过期活动）" if removed else ""
+            return {
+                "ok": True,
+                "message": f"已发布 {len(active)} 项活动到云端{suffix}",
+                "removedExpiredCount": len(removed),
+                **doc,
+            }
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

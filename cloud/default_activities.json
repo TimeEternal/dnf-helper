@@ -6,6 +6,7 @@
     "category": "官网活动",
     "url": "https://dnf.qq.com/cp/a20261102wegame/index.html",
     "enabled": true,
+    "expiresAt": "2026-12-23",
     "createdAt": "2026-12-16T00:00:00.000Z",
     "updatedAt": "2026-12-16T00:00:00.000Z",
     "steps": [
@@ -142,6 +143,7 @@
     "category": "官网活动",
     "url": "https://dnf.qq.com/cp/celebration/index.html",
     "enabled": true,
+    "expiresAt": "2026-12-25",
     "createdAt": "2026-12-16T00:00:00.000Z",
     "updatedAt": "2026-12-16T00:00:00.000Z",
     "steps": [
@@ -288,6 +290,7 @@
     "category": "官网活动",
     "url": "https://dnf.qq.com/cp/a20261126covers/index.html",
     "enabled": true,
+    "expiresAt": "2026-12-27",
     "createdAt": "2026-12-16T00:00:00.000Z",
     "updatedAt": "2026-12-16T00:00:00.000Z",
     "steps": [
@@ -525,6 +528,7 @@
     "category": "联动活动",
     "url": "https://act.gbot.qq.com/gbot/act/a28ce67a73a8847e6ac715be7ae1b1a74/index.html",
     "enabled": true,
+    "expiresAt": "2026-12-29",
     "createdAt": "2026-12-16T00:00:00.000Z",
     "updatedAt": "2026-12-16T00:00:00.000Z",
     "steps": [

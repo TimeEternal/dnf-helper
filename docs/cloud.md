@@ -27,7 +27,7 @@
 | --- | --- |
 | `config.json` | API Key、定时时刻、执行选项和推送模式。 |
 | `accounts.json` | 托管账号、角色、Cookie、账号的 IYUU Token 和最近运行状态。 |
-| `activities.json` | 当前发布的规则及版本元数据。 |
+| `activities.json` | 当前发布的规则及版本元数据。支持可选 `expiresAt` 字段，启动、定时 `00:01`、拉取接口与执行前都会自动清理到期活动并递增版本号。 |
 | `history.json` | 最近 60 个运行批次。 |
 
 本地调试可使用空的 `cloud/data/dev`，该目录已被 Git 忽略。首次启动和 API 回归步骤见[开发环境](development.md)。

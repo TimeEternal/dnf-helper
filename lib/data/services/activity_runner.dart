@@ -55,9 +55,11 @@ Future<RunSummary> runActivitiesBatch({
   ProgressCallback? onProgress,
   SleepFn? sleep,
   CancelToken? cancelToken,
+  DateTime? now,
 }) async {
+  final currentNow = now ?? DateTime.now();
   final runId = _uuid.v4();
-  final startedAt = DateTime.now().toIso8601String();
+  final startedAt = currentNow.toIso8601String();
   final delay = sleep ?? Future<void>.delayed;
   final results = <StepExecutionResult>[];
   final allRewards = <String>[];
@@ -85,12 +87,25 @@ Future<RunSummary> runActivitiesBatch({
     );
   }
 
-  final enabledActivities = activities.where((a) => a.enabled).toList();
+  final expiredSkipped = activities
+      .where((a) => a.enabled && a.isExpiredAt(currentNow))
+      .toList();
+  final enabledActivities = activities
+      .where((a) => a.enabled && !a.isExpiredAt(currentNow))
+      .toList();
   final totalStepsPlanned = enabledActivities.fold<int>(
     0,
     (acc, a) => acc + a.steps.where((s) => s.enabled).length,
   );
   var completedSteps = 0;
+
+  if (expiredSkipped.isNotEmpty) {
+    emit(
+      level: RunLogLevel.info,
+      message:
+          '已跳过 ${expiredSkipped.length} 个已到期活动：${expiredSkipped.map((a) => a.name).join('、')}',
+    );
+  }
 
   emit(
     level: RunLogLevel.info,

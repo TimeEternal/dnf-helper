@@ -39,7 +39,11 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _openEditor([ActivityConfig? existing]) async {
-    final res = await ActivityEditorSheet.show(context, initial: existing);
+    final res = await ActivityEditorSheet.show(
+      context,
+      initial: existing,
+      now: widget.controller.currentTime,
+    );
     if (res != null) {
       await widget.controller.upsertActivity(res);
     }
@@ -635,6 +639,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                   return _ActivityTile(
                                     activity: activity,
                                     tileState: tileState,
+                                    now: ctrl.currentTime,
                                     isCompact: isCompact,
                                     anyRunning:
                                         ctrl.runInProgress || ctrl.accountBusy,
@@ -1301,6 +1306,26 @@ IconData _channelIconFor(ActivityConfig a) {
   return Icons.auto_awesome_rounded;
 }
 
+({String title, String? badge, bool isExpiring, bool isUrgent})
+_resolveActivityDisplay(ActivityConfig activity, DateTime now) {
+  final structured = formatActivityExpiryBadge(activity.expiresAt, now);
+  if (structured != null) {
+    return (
+      title: stripExpiryTagFromTitle(activity.name),
+      badge: structured.label,
+      isExpiring: true,
+      isUrgent: structured.isUrgent,
+    );
+  }
+  final parsed = _splitActivityTitle(activity.name);
+  return (
+    title: parsed.title,
+    badge: parsed.badge,
+    isExpiring: parsed.isExpiring,
+    isUrgent: false,
+  );
+}
+
 ({String title, String? badge, bool isExpiring}) _splitActivityTitle(
   String raw,
 ) {
@@ -1420,6 +1445,7 @@ class _ActivityTile extends StatefulWidget {
   const _ActivityTile({
     required this.activity,
     required this.tileState,
+    required this.now,
     required this.isCompact,
     required this.anyRunning,
     required this.onTapCard,
@@ -1428,6 +1454,7 @@ class _ActivityTile extends StatefulWidget {
 
   final ActivityConfig activity;
   final _TileRunState tileState;
+  final DateTime now;
   final bool isCompact;
   final bool anyRunning;
   final VoidCallback onTapCard;
@@ -1448,7 +1475,7 @@ class _ActivityTileState extends State<_ActivityTile> {
     final isCompact = widget.isCompact;
     final iconData = _channelIconFor(activity);
     final disabled = !activity.enabled;
-    final parsed = _splitActivityTitle(activity.name);
+    final parsed = _resolveActivityDisplay(activity, widget.now);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final iconPalette = _softTechIconColors(activity, c, isDark);
     final iconBg = disabled ? c.surfaceElevated : iconPalette.bg;
@@ -1549,11 +1576,13 @@ class _ActivityTileState extends State<_ActivityTile> {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: parsed.isExpiring
-                                    ? c.warnSoft
-                                    : (isChronicleBadge
-                                          ? c.accentSoft
-                                          : c.surfaceElevated),
+                                color: parsed.isUrgent
+                                    ? c.dangerSoft
+                                    : (parsed.isExpiring
+                                          ? c.warnSoft
+                                          : (isChronicleBadge
+                                                ? c.accentSoft
+                                                : c.surfaceElevated)),
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
@@ -1561,11 +1590,13 @@ class _ActivityTileState extends State<_ActivityTile> {
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w500,
-                                  color: parsed.isExpiring
-                                      ? c.warn
-                                      : (isChronicleBadge
-                                            ? c.accent
-                                            : c.textSecondary),
+                                  color: parsed.isUrgent
+                                      ? c.danger
+                                      : (parsed.isExpiring
+                                            ? c.warn
+                                            : (isChronicleBadge
+                                                  ? c.accent
+                                                  : c.textSecondary)),
                                   height: 1.25,
                                   fontFeatures: const [
                                     FontFeature.tabularFigures(),
@@ -1851,8 +1882,46 @@ class _ActivityDetailSheet extends StatelessWidget {
                         color: c.textSecondary,
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
                   ],
+
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: activity.expiresAt != null
+                          ? c.warnSoft
+                          : c.canvas,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.schedule_rounded,
+                          size: 16,
+                          color: activity.expiresAt != null
+                              ? c.warn
+                              : c.textMuted,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            formatActivityExpiryDescription(activity.expiresAt),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: activity.expiresAt != null
+                                  ? c.warn
+                                  : c.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
 
                   // Enable toggle row inside rounded box
                   Container(

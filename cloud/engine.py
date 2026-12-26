@@ -21,6 +21,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from storage import is_activity_expired
+
 TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 K_DNF_QQ_CONNECT_APP_ID = "101491592"
@@ -2544,7 +2546,13 @@ async def run_activities_batch(
         if on_log is not None:
             on_log(entry)
 
-    enabled_activities = [a for a in activities if isinstance(a, dict) and a.get("enabled", True) is not False]
+    enabled_activities = [
+        a
+        for a in activities
+        if isinstance(a, dict)
+        and a.get("enabled", True) is not False
+        and not is_activity_expired(a)
+    ]
     total_steps_planned = sum(
         len([s for s in (a.get("steps") or []) if isinstance(s, dict) and s.get("enabled", True) is not False])
         for a in enabled_activities

@@ -26,7 +26,7 @@ class _DnfHelperAppState extends State<DnfHelperApp> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(
-      onResume: () => unawaited(_controller.checkDailyClaims()),
+      onResume: () => unawaited(_controller.onAppResumed()),
     );
     _controller.init();
   }

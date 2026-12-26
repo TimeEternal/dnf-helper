@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../data/services/activity_runner.dart';
 import '../data/services/auth_service.dart';
+import '../data/services/builtin_activities.dart';
 import '../data/services/cloud_sync_service.dart';
 import '../data/services/config_store.dart';
 import '../data/services/cookie_jar_store.dart';
@@ -138,6 +139,7 @@ class AppController extends ChangeNotifier {
   CancelToken? _cancelToken;
 
   Timer? _dailyClaimTimer;
+  Timer? _expiryTimer;
   bool _checkingDailyClaims = false;
   String? _dailyClaimAccountId;
   String? _checkedDate;
@@ -145,6 +147,7 @@ class AppController extends ChangeNotifier {
 
   bool _accountInUse(String id) =>
       _running?.id == id || _dailyClaimAccountId == id;
+  DateTime get currentTime => _now();
   DateTime get _beijingTime => _now().toUtc().add(const Duration(hours: 8));
 
   // Cloud hosting state
@@ -185,7 +188,7 @@ class AppController extends ChangeNotifier {
     _supportPath = dir.path;
     dataPath = '${dir.path}${sep}dnf-helper-data.json';
 
-    configStore = ConfigStore(filePath: dataPath);
+    configStore = ConfigStore(filePath: dataPath, now: _now);
     await configStore.init();
     _active = await _sessionFor(configStore.activeAccountId);
     cloudSyncService = CloudSyncService();
@@ -193,6 +196,7 @@ class AppController extends ChangeNotifier {
     activities = configStore.getActivities();
 
     _initialized = true;
+    _armExpiryTimer();
     _updateDailyClaimSchedule();
     notifyListeners();
 
@@ -234,6 +238,7 @@ class AppController extends ChangeNotifier {
     );
     if (identical(session, _active) && res.ok && res.activities.isNotEmpty) {
       activities = await configStore.applyCloudActivities(res.activities);
+      _armExpiryTimer();
       notifyListeners();
     }
   }
@@ -608,9 +613,10 @@ class AppController extends ChangeNotifier {
         result.ok &&
         result.activities.isNotEmpty) {
       activities = await configStore.applyCloudActivities(result.activities);
+      _armExpiryTimer();
       return (
         ok: true,
-        message: '服务器设置已保存，并已拉取最新 ${result.activities.length} 项活动规则',
+        message: '服务器设置已保存，并已拉取最新 ${activities.length} 项活动规则',
       );
     }
     return (ok: true, message: '服务器设置已保存（活动规则暂用本地缓存）');
@@ -661,6 +667,7 @@ class AppController extends ChangeNotifier {
           rules.ok &&
           rules.activities.isNotEmpty) {
         activities = await configStore.applyCloudActivities(rules.activities);
+        _armExpiryTimer();
       }
       final result = await cloudSyncService.syncHostingAccount(
         serverUrl: url,
@@ -757,18 +764,65 @@ class AppController extends ChangeNotifier {
 
   // ---- Activities ----
 
+  void _armExpiryTimer() {
+    _expiryTimer?.cancel();
+    if (_disposed || !_initialized) return;
+    DateTime? earliest;
+    for (final activity in activities) {
+      final expiry = activity.expiryUtc;
+      if (expiry == null) continue;
+      if (earliest == null || expiry.isBefore(earliest)) {
+        earliest = expiry;
+      }
+    }
+    if (earliest == null) return;
+    final nowUtc = _now().toUtc();
+    const maxTick = Duration(minutes: 15);
+    final remaining = earliest.difference(nowUtc);
+    final delay = remaining <= Duration.zero
+        ? Duration.zero
+        : (remaining < maxTick ? remaining : maxTick);
+    _expiryTimer = Timer(delay, () => unawaited(purgeExpiredActivities()));
+  }
+
+  Future<List<ActivityConfig>> purgeExpiredActivities() async {
+    if (_disposed || !_initialized) return const [];
+    final res = await configStore.purgeExpiredActivities(now: _now());
+    if (_disposed) return const [];
+    final changed =
+        res.removed.isNotEmpty || res.activities.length != activities.length;
+    activities = res.activities;
+    _armExpiryTimer();
+    if (res.removed.isNotEmpty) {
+      await _active.logger.logApp(
+        'ACTIVITY_EXPIRY',
+        '自动清理 ${res.removed.length} 个到期活动：${res.removed.map((a) => a.name).join('、')}',
+      );
+    }
+    if (changed) notifyListeners();
+    return res.removed;
+  }
+
+  Future<void> onAppResumed() async {
+    await purgeExpiredActivities();
+    await checkDailyClaims();
+  }
+
   Future<void> toggleActivity(String id, bool enabled) async {
     activities = await configStore.toggleActivity(id, enabled);
+    _armExpiryTimer();
     notifyListeners();
   }
 
   Future<void> upsertActivity(ActivityConfig activity) async {
     activities = await configStore.upsertActivity(activity);
+    _armExpiryTimer();
     notifyListeners();
   }
 
   Future<void> deleteActivity(String id) async {
     activities = await configStore.deleteActivity(id);
+    _armExpiryTimer();
     notifyListeners();
   }
 
@@ -793,9 +847,38 @@ class AppController extends ChangeNotifier {
       if (parsed.isEmpty) {
         return (ok: false, message: '未解析到有效活动配置');
       }
+      final currentNow = _now();
+      final builtinExpiries = {
+        for (final b in createBuiltinActivities(currentNow.toIso8601String()))
+          b.id: b.expiresAt,
+      };
+      var activeCount = 0;
+      var expiredCount = 0;
+      for (final item in parsed) {
+        final effectiveExpiry =
+            normalizeActivityExpiresAt(item.expiresAt) ??
+            builtinExpiries[item.id] ??
+            inferActivityExpiresAtFromName(
+              item.name,
+              referenceIso: item.createdAt.isNotEmpty
+                  ? item.createdAt
+                  : item.updatedAt,
+              fallbackNow: currentNow,
+            );
+        if (isActivityExpiredAt(effectiveExpiry, currentNow)) {
+          expiredCount++;
+        } else {
+          activeCount++;
+        }
+      }
       activities = await configStore.importActivities(parsed);
+      _armExpiryTimer();
       notifyListeners();
-      return (ok: true, message: '成功导入 ${parsed.length} 个活动');
+      if (activeCount == 0) {
+        return (ok: false, message: '导入的 $expiredCount 个活动均已过期，未保留');
+      }
+      final suffix = expiredCount > 0 ? '（已自动跳过 $expiredCount 个过期活动）' : '';
+      return (ok: true, message: '成功导入 $activeCount 个活动$suffix');
     } catch (e) {
       return (ok: false, message: '导入解析失败：$e');
     }
@@ -836,6 +919,8 @@ class AppController extends ChangeNotifier {
     }
     final date = _dueDailyClaimDate;
     if (date == null) return;
+    await purgeExpiredActivities();
+    if (_disposed || runInProgress || accountBusy) return;
     final targets = activities;
     if (!targets.any(
       (activity) => activity.enabled && activity.enabledStepCount > 0,
@@ -913,11 +998,15 @@ class AppController extends ChangeNotifier {
 
   Future<void> runAll() async {
     if (runInProgress || accountBusy) return;
+    await purgeExpiredActivities();
+    if (_disposed || runInProgress || accountBusy) return;
     await _runTargets(_active, activities);
   }
 
   Future<void> runSingle(String activityId) async {
     if (runInProgress || accountBusy) return;
+    await purgeExpiredActivities();
+    if (_disposed || runInProgress || accountBusy) return;
     final target = activities.where((a) => a.id == activityId).toList();
     if (target.isEmpty) return;
     await _runTargets(_active, [target.first.copyWith(enabled: true)]);
@@ -953,6 +1042,7 @@ class AppController extends ChangeNotifier {
         fetcher: session.client.fetch,
         cookieResolver: CookieJarResolver(session.cookieJar),
         roleProvider: session.gameData.getRoles,
+        now: _now(),
         onRefreshHelperAuth: () async {
           final refreshed = await session.authService
               .refreshHelperSessionSilently(configStore.getAccount(session.id));
@@ -1046,8 +1136,9 @@ class AppController extends ChangeNotifier {
     required String category,
     required String url,
     required List<CapturedRequest> selected,
+    String? expiresAt,
   }) async {
-    final now = DateTime.now().toIso8601String();
+    final now = _now().toIso8601String();
     final activity = ActivityConfig(
       id: 'captured-${_uuid.v4().substring(0, 8)}',
       name: name.trim().isEmpty ? '新采集活动' : name.trim(),
@@ -1055,6 +1146,7 @@ class AppController extends ChangeNotifier {
       category: category,
       url: url,
       enabled: true,
+      expiresAt: normalizeActivityExpiresAt(expiresAt),
       createdAt: now,
       updatedAt: now,
       steps: selected.map((c) => c.stepDraft).toList(),
@@ -1178,6 +1270,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _dailyClaimTimer?.cancel();
+    _expiryTimer?.cancel();
     _cancelToken?.cancel();
     if (_initialized) {
       for (final session in _sessions.values) {

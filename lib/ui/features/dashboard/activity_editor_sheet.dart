@@ -16,13 +16,15 @@ const List<String> kActivityCategories = [
 ];
 
 class ActivityEditorSheet extends StatefulWidget {
-  const ActivityEditorSheet({super.key, this.initial});
+  const ActivityEditorSheet({super.key, this.initial, this.now});
 
   final ActivityConfig? initial;
+  final DateTime? now;
 
   static Future<ActivityConfig?> show(
     BuildContext context, {
     ActivityConfig? initial,
+    DateTime? now,
   }) {
     final isWide = MediaQuery.sizeOf(context).width >= 720;
     if (isWide) {
@@ -33,7 +35,7 @@ class ActivityEditorSheet extends StatefulWidget {
           insetPadding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640, maxHeight: 740),
-            child: ActivityEditorSheet(initial: initial),
+            child: ActivityEditorSheet(initial: initial, now: now),
           ),
         ),
       );
@@ -48,7 +50,7 @@ class ActivityEditorSheet extends StatefulWidget {
         minChildSize: 0.5,
         maxChildSize: 0.96,
         expand: false,
-        builder: (_, _) => ActivityEditorSheet(initial: initial),
+        builder: (_, _) => ActivityEditorSheet(initial: initial, now: now),
       ),
     );
   }
@@ -62,6 +64,7 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
   late final TextEditingController _descCtrl;
   late final TextEditingController _urlCtrl;
   late String _category;
+  String? _expiresAt;
   late List<ActivityStep> _steps;
 
   @override
@@ -75,6 +78,7 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
     if (!kActivityCategories.contains(_category)) {
       _category = '自定义';
     }
+    _expiresAt = normalizeActivityExpiresAt(init?.expiresAt);
     _steps = List<ActivityStep>.from(init?.steps ?? const []);
   }
 
@@ -99,6 +103,39 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
     });
   }
 
+  Future<void> _pickExpiryDate() async {
+    final current = (widget.now ?? DateTime.now()).toUtc().add(
+      const Duration(hours: 8),
+    );
+    final firstDate = DateTime(current.year, current.month, current.day);
+    final lastDate = DateTime(2035, 12, 31);
+    var initialDate = firstDate.add(const Duration(days: 7));
+    if (_expiresAt != null) {
+      final parsed = parseActivityExpiryUtc(_expiresAt);
+      if (parsed != null) {
+        final bj = parsed
+            .subtract(const Duration(seconds: 1))
+            .add(const Duration(hours: 8));
+        final candidate = DateTime(bj.year, bj.month, bj.day);
+        if (!candidate.isBefore(firstDate) && !candidate.isAfter(lastDate)) {
+          initialDate = candidate;
+        }
+      }
+    }
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: '选择活动截止日期（北京时间当日结束）',
+    );
+    if (picked == null || !mounted) return;
+    final y = picked.year.toString().padLeft(4, '0');
+    final m = picked.month.toString().padLeft(2, '0');
+    final d = picked.day.toString().padLeft(2, '0');
+    setState(() => _expiresAt = '$y-$m-$d');
+  }
+
   void _save() {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
@@ -107,7 +144,14 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
       );
       return;
     }
-    final now = DateTime.now().toIso8601String();
+    final currentNow = widget.now ?? DateTime.now();
+    if (_expiresAt != null && isActivityExpiredAt(_expiresAt, currentNow)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该截止日期已过期，请重新选择或设为长期有效')),
+      );
+      return;
+    }
+    final now = currentNow.toIso8601String();
     final config = ActivityConfig(
       id: widget.initial?.id ?? 'custom-${_uuid.v4().substring(0, 8)}',
       name: name,
@@ -115,6 +159,8 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
       category: _category,
       url: _urlCtrl.text.trim(),
       enabled: widget.initial?.enabled ?? true,
+      isTemplate: widget.initial?.isTemplate ?? false,
+      expiresAt: _expiresAt,
       createdAt: widget.initial?.createdAt ?? now,
       updatedAt: now,
       steps: _steps,
@@ -189,6 +235,62 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.surfaceElevated,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.event_available_rounded,
+                        size: 19,
+                        color: _expiresAt != null ? c.warn : c.textSecondary,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '活动有效期（到期自动清理）',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: c.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              formatActivityExpiryDescription(_expiresAt),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: _expiresAt != null
+                                    ? c.warn
+                                    : c.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_expiresAt != null)
+                        TextButton(
+                          onPressed: () => setState(() => _expiresAt = null),
+                          child: const Text('设为长期'),
+                        ),
+                      OutlinedButton(
+                        onPressed: _pickExpiryDate,
+                        child: Text(_expiresAt == null ? '设截止日' : '修改'),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextField(

@@ -22,6 +22,13 @@ from engine import (  # noqa: E402
     sign_chronicle_request,
 )
 from iyuu import format_batch_report, group_reports_by_iyuu_token, parse_iyuu_tokens  # noqa: E402
+from storage import (  # noqa: E402
+    TZ_SHANGHAI,
+    infer_expires_at_from_name,
+    is_activity_expired,
+    normalize_expires_at,
+    validate_activities_payload,
+)
 
 try:
     from fastapi.testclient import TestClient  # noqa: E402
@@ -184,6 +191,39 @@ class EngineUnitTests(unittest.TestCase):
         self.assertIn("心悦游戏特权专区 (长期) · 心悦特权每日礼包/成就点", desp)
         self.assertIn("DNF 道聚城每日聚豆签到 (长期)", desp)
 
+    def test_activity_expiry_parsing_and_legacy_inference(self) -> None:
+        from datetime import datetime
+
+        self.assertEqual(normalize_expires_at("2026.12.7", strict=True), "2026-12-07")
+        self.assertEqual(normalize_expires_at("2026-12-27 06:00", strict=True), "2026-12-27T06:00:00+08:00")
+        with self.assertRaises(ValueError):
+            normalize_expires_at("2026-02-30", strict=True)
+        with self.assertRaises(ValueError):
+            validate_activities_payload([{"id": "bad", "name": "Bad", "expiresAt": "not-a-date", "steps": []}])
+
+        self.assertFalse(
+            is_activity_expired(
+                {"expiresAt": "2026-12-27"},
+                now=datetime(2026, 12, 27, 23, 59, 59, tzinfo=TZ_SHANGHAI),
+            )
+        )
+        self.assertTrue(
+            is_activity_expired(
+                {"expiresAt": "2026-12-27"},
+                now=datetime(2026, 12, 28, 0, 0, 0, tzinfo=TZ_SHANGHAI),
+            )
+        )
+        self.assertFalse(is_activity_expired({"id": "perm"}, now=datetime(2030, 1, 1, tzinfo=TZ_SHANGHAI)))
+        self.assertEqual(
+            infer_expires_at_from_name("WeGame 嘉年华 (12.23止)", reference_iso="2026-12-16T00:00:00Z"),
+            "2026-12-23",
+        )
+        self.assertEqual(
+            infer_expires_at_from_name("跨年活动 (1.05止)", reference_iso="2026-12-20T00:00:00+08:00"),
+            "2027-01-05",
+        )
+        self.assertIsNone(infer_expires_at_from_name("心悦游戏特权专区 (长期)"))
+
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi not installed in host python")
 class ApiEndpointTests(unittest.TestCase):
@@ -276,6 +316,60 @@ class ApiEndpointTests(unittest.TestCase):
             r_reset = client.post("/api/activities/reset", headers=headers)
             self.assertEqual(r_reset.status_code, 200)
             self.assertGreater(len(client.get("/api/activities").json()["activities"]), 1)
+
+    def test_cloud_api_auto_purges_expired_activities(self) -> None:
+        from datetime import datetime
+        from storage import CloudStorage
+
+        headers = {"X-API-Key": "test_api_key_123456"}
+        current = [datetime(2026, 12, 26, 12, 0, 0, tzinfo=TZ_SHANGHAI)]
+        self.app.state.runtime.storage = CloudStorage(
+            data_dir=self._tmp.name,
+            now_fn=lambda: current[0],
+        )
+
+        with TestClient(self.app) as client:
+            # Default init on 2026-12-26 automatically drops 12.23 and 12.25 activities
+            act_ids = {a["id"] for a in client.get("/api/activities").json()["activities"]}
+            self.assertNotIn("live-dnf-a20261102wegame", act_ids)
+            self.assertNotIn("live-dnf-celebration-2026", act_ids)
+            self.assertIn("live-dnf-a20261126covers", act_ids)
+            self.assertIn("live-dnf-helper-chronicle", act_ids)
+
+            # Invalid expiresAt is rejected
+            r_bad = client.put(
+                "/api/activities",
+                headers=headers,
+                json=[{"id": "bad", "name": "Bad", "expiresAt": "2026-99-99", "steps": []}],
+            )
+            self.assertEqual(r_bad.status_code, 400)
+
+            # Mixed upload drops expired items and keeps active ones
+            r_mix = client.put(
+                "/api/activities",
+                headers=headers,
+                json=[
+                    {"id": "expired-1", "name": "已过期", "expiresAt": "2026-12-25", "steps": []},
+                    {"id": "soon-1", "name": "27日截止", "expiresAt": "2026-12-27", "steps": []},
+                    {"id": "perm-1", "name": "长期活动", "steps": []},
+                ],
+            )
+            self.assertEqual(r_mix.status_code, 200)
+            self.assertEqual(r_mix.json()["removedExpiredCount"], 1)
+            v_before = r_mix.json()["version"]
+            self.assertEqual([a["id"] for a in r_mix.json()["activities"]], ["soon-1", "perm-1"])
+
+            # Advancing past 2026-12-27 automatically purges soon-1 on next read and bumps version
+            current[0] = datetime(2026, 12, 28, 0, 0, 1, tzinfo=TZ_SHANGHAI)
+            r_after = client.get("/api/activities")
+            self.assertEqual(r_after.status_code, 200)
+            self.assertEqual([a["id"] for a in r_after.json()["activities"]], ["perm-1"])
+            self.assertGreater(r_after.json()["version"], v_before)
+
+            # Next run times only contain user daily_claim jobs (not internal purge job)
+            status_data = client.get("/api/status", headers=headers).json()
+            self.assertEqual(len(status_data["nextRunTimes"]), 1)
+            self.assertTrue(status_data["nextRunTimes"][0].endswith("12:00:00"))
 
 
 class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):

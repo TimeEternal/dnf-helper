@@ -460,7 +460,7 @@
           </div>
         </div>
         <div id="actPreviewList" class="tag-list" style="margin-bottom: 14px;"></div>
-        <label class="field-label" for="actJsonEditor">活动 JSON 编辑器（支持活动数组或 {"activities": [...]}）</label>
+        <label class="field-label" for="actJsonEditor">活动 JSON 编辑器（支持活动数组或 {"activities": [...]}，可选 expiresAt 如 "2026-12-27"，到期自动清理）</label>
         <textarea id="actJsonEditor" class="code"></textarea>
         <div class="row" style="margin-top: 14px;">
           <button id="saveActivitiesBtn" class="btn btn-primary">保存并立即下发到所有客户端</button>
@@ -811,9 +811,10 @@
 
       currentActivities = actData.activities || [];
       $('actMetaText').textContent = `当前版本 v${actData.version} · 共 ${currentActivities.length} 个活动 · 来源：${actData.source === 'custom' ? '自定义上传' : '内置默认'} · 更新于 ${actData.updatedAt}`;
-      $('actPreviewList').innerHTML = currentActivities.map((a) => `
-        <span class="pill ${a.enabled === false ? 'pill-muted' : 'pill-primary'}">${esc(a.name)} (${(a.steps || []).length}步)</span>
-      `).join('');
+      $('actPreviewList').innerHTML = currentActivities.map((a) => {
+        const expText = a.expiresAt ? ` · 截止 ${a.expiresAt}` : ' · 长期';
+        return `<span class="pill ${a.enabled === false ? 'pill-muted' : 'pill-primary'}">${esc(a.name)} (${(a.steps || []).length}步${esc(expText)})</span>`;
+      }).join('');
       $('actJsonEditor').value = JSON.stringify(currentActivities, null, 2);
 
       renderHistory(histData.history || []);

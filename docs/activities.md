@@ -4,7 +4,9 @@
 
 Windows 用户可另外在「我的」开启「开机自动启动」，登录 Windows 后客户端自动驻留系统托盘；本地定时领取仍由独立的 23:00 开关控制。
 
-[`activity_models.dart`](../lib/domain/models/activity_models.dart) 定义 `ActivityConfig` 和 `ActivityStep`。活动有稳定的 `id`、分类、启用状态和有序步骤。每个步骤按 `StepKind` 选择相应的配置。当前类型包括 AMS、IDE、IDE 绑角、心悦 Ceiba、编年和通用 HTTP。结果模型、设置默认值及旧 JSON 的兼容读取见 [`run_models.dart`](../lib/domain/models/run_models.dart)。
+[`activity_models.dart`](../lib/domain/models/activity_models.dart) 定义 `ActivityConfig` 和 `ActivityStep`。活动有稳定的 `id`、分类、启用状态、可选截止时间 `expiresAt`（`YYYY-MM-DD` 或 ISO 时间，按北京时间解释，留空表示长期有效）和有序步骤。每个步骤按 `StepKind` 选择相应的配置。当前类型包括 AMS、IDE、IDE 绑角、心悦 Ceiba、编年和通用 HTTP。结果模型、设置默认值及旧 JSON 的兼容读取见 [`run_models.dart`](../lib/domain/models/run_models.dart)。
+
+到期活动会在启动加载、云端/JSON 导入、执行前、应用恢复前台及后台定时器触发时自动清理并写回配置；旧版未带 `expiresAt` 字段但标题含 `(12.23止)` 等截止标记的活动会在升级迁移或兼容导入时自动补全截止日期。采集页的内置活动入口也会自动隐藏已过期条目。
 
 ## 规则来源与持久化
 

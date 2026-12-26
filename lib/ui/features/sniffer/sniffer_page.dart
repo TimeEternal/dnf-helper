@@ -8,6 +8,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../../../data/services/auth_service.dart';
 import '../../../data/services/builtin_activities.dart';
 import '../../../data/services/cookie_jar_store.dart';
+import '../../../domain/models/activity_models.dart';
 import '../../app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/webview_cookie_sync.dart';
@@ -29,6 +30,7 @@ class _SnifferPageState extends State<SnifferPage> {
   bool _opening = false;
   String? _activeUrl;
   String _activePortalName = '';
+  String? _activePortalExpiresAt;
   double _progress = 0;
 
   @override
@@ -45,7 +47,11 @@ class _SnifferPageState extends State<SnifferPage> {
     super.dispose();
   }
 
-  Future<void> _openUrl(String rawUrl, {String portalName = ''}) async {
+  Future<void> _openUrl(
+    String rawUrl, {
+    String portalName = '',
+    String? expiresAt,
+  }) async {
     var trimmed = rawUrl.trim();
     if (trimmed.isEmpty || _opening) return;
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
@@ -73,6 +79,7 @@ class _SnifferPageState extends State<SnifferPage> {
     setState(() {
       _activeUrl = trimmed;
       _activePortalName = portalName;
+      _activePortalExpiresAt = normalizeActivityExpiresAt(expiresAt);
       _urlCtrl.text = trimmed;
     });
     if (_webCtrl != null) {
@@ -107,6 +114,7 @@ class _SnifferPageState extends State<SnifferPage> {
           controller: widget.controller,
           defaultName: _activePortalName.isNotEmpty ? _activePortalName : '新采集活动',
           defaultUrl: _activeUrl ?? '',
+          defaultExpiresAt: _activePortalExpiresAt,
           scrollController: scrollCtrl,
         ),
       ),
@@ -245,6 +253,7 @@ class _SnifferPageState extends State<SnifferPage> {
         }
 
         // Portal directory view
+        final portals = activePresetPortals(widget.controller.currentTime);
         return LayoutBuilder(
           builder: (context, constraints) {
             final isCompact = constraints.maxWidth < 600;
@@ -377,7 +386,7 @@ class _SnifferPageState extends State<SnifferPage> {
                             GridView.builder(
                               shrinkWrap: true,
                               physics: const NeverScrollableScrollPhysics(),
-                              itemCount: kDnfPresetPortals.length,
+                              itemCount: portals.length,
                               gridDelegate:
                                   SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: constraints.maxWidth >= 980
@@ -388,13 +397,14 @@ class _SnifferPageState extends State<SnifferPage> {
                                 mainAxisExtent: 112,
                               ),
                               itemBuilder: (context, idx) {
-                                final portal = kDnfPresetPortals[idx];
+                                final portal = portals[idx];
                                 return SoftCard(
                                   radius: 20,
                                   padding: const EdgeInsets.all(15),
                                   onTap: () => _openUrl(
                                     portal.url,
                                     portalName: portal.name,
+                                    expiresAt: portal.expiresAt,
                                   ),
                                   child: Column(
                                     crossAxisAlignment:
@@ -475,12 +485,14 @@ class _CapturedRequestsSheet extends StatefulWidget {
     required this.controller,
     required this.defaultName,
     required this.defaultUrl,
+    this.defaultExpiresAt,
     required this.scrollController,
   });
 
   final AppController controller;
   final String defaultName;
   final String defaultUrl;
+  final String? defaultExpiresAt;
   final ScrollController scrollController;
 
   @override
@@ -490,14 +502,36 @@ class _CapturedRequestsSheet extends StatefulWidget {
 class _CapturedRequestsSheetState extends State<_CapturedRequestsSheet> {
   final Set<String> _selectedIds = {};
   late final TextEditingController _nameCtrl;
+  String? _expiresAt;
 
   @override
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.defaultName);
+    _expiresAt = normalizeActivityExpiresAt(widget.defaultExpiresAt);
     for (final c in widget.controller.capturedRequests) {
       _selectedIds.add(c.id);
     }
+  }
+
+  Future<void> _pickExpiryDate() async {
+    final current = widget.controller.currentTime.toUtc().add(
+      const Duration(hours: 8),
+    );
+    final firstDate = DateTime(current.year, current.month, current.day);
+    final lastDate = DateTime(2035, 12, 31);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: firstDate.add(const Duration(days: 7)),
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: '选择活动截止日期（北京时间当日结束）',
+    );
+    if (picked == null || !mounted) return;
+    final y = picked.year.toString().padLeft(4, '0');
+    final m = picked.month.toString().padLeft(2, '0');
+    final d = picked.day.toString().padLeft(2, '0');
+    setState(() => _expiresAt = '$y-$m-$d');
   }
 
   @override
@@ -571,11 +605,51 @@ class _CapturedRequestsSheetState extends State<_CapturedRequestsSheet> {
               else ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: TextField(
-                    controller: _nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '保存为新活动名称',
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TextField(
+                        controller: _nameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '保存为新活动名称',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.event_available_rounded,
+                            size: 16,
+                            color: _expiresAt != null
+                                ? c.warn
+                                : c.textSecondary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _expiresAt == null
+                                  ? '有效期：长期有效'
+                                  : '截止至 $_expiresAt（到期自动清理）',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: _expiresAt != null
+                                    ? c.warn
+                                    : c.textSecondary,
+                              ),
+                            ),
+                          ),
+                          if (_expiresAt != null)
+                            TextButton(
+                              onPressed: () => setState(() => _expiresAt = null),
+                              child: const Text('长期'),
+                            ),
+                          TextButton(
+                            onPressed: _pickExpiryDate,
+                            child: Text(_expiresAt == null ? '设截止日' : '改日期'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
                 Expanded(
@@ -638,11 +712,24 @@ class _CapturedRequestsSheetState extends State<_CapturedRequestsSheet> {
                           onPressed: selected.isEmpty
                               ? null
                               : () async {
+                                  if (_expiresAt != null &&
+                                      isActivityExpiredAt(
+                                        _expiresAt,
+                                        widget.controller.currentTime,
+                                      )) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('该截止日期已过期，请重新选择或设为长期有效'),
+                                      ),
+                                    );
+                                    return;
+                                  }
                                   await widget.controller.saveCapturedAsActivity(
                                     name: _nameCtrl.text,
                                     category: '官网活动',
                                     url: widget.defaultUrl,
                                     selected: selected,
+                                    expiresAt: _expiresAt,
                                   );
                                   if (!context.mounted) return;
                                   Navigator.of(context).pop();
