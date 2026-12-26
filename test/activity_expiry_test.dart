@@ -106,6 +106,7 @@ void main() {
       final portals = activePresetPortals(now);
       expect(portals.any((p) => p.name.contains('12.23止')), isFalse);
       expect(portals.any((p) => p.name.contains('12.25止')), isFalse);
+      expect(portals.any((p) => p.name.contains('1.6止')), isTrue);
       expect(portals.any((p) => p.name.contains('12.27止')), isTrue);
       expect(portals.any((p) => p.name.contains('长期')), isTrue);
     });
@@ -124,7 +125,7 @@ void main() {
       final ids = store.getActivities().map((a) => a.id).toSet();
 
       expect(ids.contains('live-dnf-a20261102wegame'), isFalse);
-      expect(ids.contains('live-dnf-celebration-2026'), isFalse);
+      expect(ids.contains('live-dnf-celebration-2026'), isTrue);
       expect(ids.contains('live-dnf-a20261126covers'), isTrue);
       expect(ids.contains('live-dnf-gbot-30404'), isTrue);
       expect(ids.contains('live-dnf-helper-chronicle'), isTrue);

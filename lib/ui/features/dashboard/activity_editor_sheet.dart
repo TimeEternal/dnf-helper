@@ -455,6 +455,8 @@ class _ActivityEditorSheetState extends State<ActivityEditorSheet> {
       StepKind.ceiba =>
         'CEIBA | biz=${step.ceiba?.bizId} act=${step.ceiba?.actId} flow=${step.ceiba?.flowId}',
       StepKind.chronicle => 'CHRONICLE 4.0 | 行为上报 + 经验 + 签到 + 等级奖励',
+      StepKind.helperAct =>
+        'HELPER_ACT | act=${step.helperAct?.activityId} route=${step.helperAct?.routePrefix}',
       StepKind.http => '${step.http?.method ?? 'POST'} ${step.http?.url ?? ''}',
     };
   }
@@ -530,6 +532,12 @@ class _StepEditDialogState extends State<_StepEditDialog> {
         _f1Ctrl.text = init.http?.url ?? '';
         _f2Ctrl.text = init.http?.method ?? 'POST';
         _f3Ctrl.text = init.http?.bodyRaw ?? '';
+      case StepKind.helperAct:
+        _f1Ctrl.text = init.helperAct?.activityId ?? '';
+        _f2Ctrl.text = init.helperAct?.routePrefix ?? 'treasure';
+        _f3Ctrl.text = init.helperAct?.source ?? 'dz';
+        _endpointCtrl.text =
+            init.helperAct?.baseUrl ?? 'https://dzhu.qq.com/zangyi/activity/act';
       case StepKind.chronicle:
         break;
     }
@@ -610,6 +618,34 @@ class _StepEditDialogState extends State<_StepEditDialog> {
             flowId: _f3Ctrl.text.trim(),
           ),
         ),
+      StepKind.helperAct => ActivityStep(
+          id: id,
+          name: name,
+          kind: StepKind.helperAct,
+          helperAct: HelperActStepConfig(
+            baseUrl: _endpointCtrl.text.trim().isEmpty
+                ? 'https://dzhu.qq.com/zangyi/activity/act'
+                : _endpointCtrl.text.trim(),
+            activityId: _f1Ctrl.text.trim(),
+            routePrefix: _f2Ctrl.text.trim().isEmpty
+                ? 'treasure'
+                : _f2Ctrl.text.trim(),
+            source: _f3Ctrl.text.trim().isEmpty ? 'dz' : _f3Ctrl.text.trim(),
+            referer: widget.initial?.helperAct?.referer,
+            topicId: widget.initial?.helperAct?.topicId,
+            shareTaskFallbackId: widget.initial?.helperAct?.shareTaskFallbackId,
+            completeTasks: widget.initial?.helperAct?.completeTasks ?? true,
+            doLottery: widget.initial?.helperAct?.doLottery ?? true,
+            maxLotteryDraws: widget.initial?.helperAct?.maxLotteryDraws ?? 50,
+            claimCumRewards: widget.initial?.helperAct?.claimCumRewards ?? true,
+            autoExchange: widget.initial?.helperAct?.autoExchange ?? true,
+            truncateExchange:
+                widget.initial?.helperAct?.truncateExchange ?? true,
+            currencyName: widget.initial?.helperAct?.currencyName ?? '灵石',
+            exchangeCatalog:
+                widget.initial?.helperAct?.exchangeCatalog ?? const [],
+          ),
+        ),
       StepKind.chronicle => ActivityStep(
           id: id,
           name: name,
@@ -646,6 +682,7 @@ class _StepEditDialogState extends State<_StepEditDialog> {
         ),
       StepKind.ceiba => ('bizId (tgclub / gbot)', 'actId', 'flowId'),
       StepKind.http => ('请求 URL', 'Method (GET / POST)', 'Body（选填）'),
+      StepKind.helperAct => ('activityId (如 1064)', 'routePrefix (如 treasure)', 'source (如 dz)'),
       StepKind.chronicle => ('', '', ''),
     };
 

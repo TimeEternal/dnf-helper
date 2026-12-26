@@ -176,7 +176,8 @@ Future<RunSummary> runActivitiesBatch({
             );
           },
         );
-        if (step.kind == StepKind.chronicle &&
+        if ((step.kind == StepKind.chronicle ||
+                step.kind == StepKind.helperAct) &&
             res.outcome == StepOutcome.authExpired &&
             !helperRefreshed &&
             onRefreshHelperAuth != null) {

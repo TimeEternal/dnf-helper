@@ -4,6 +4,7 @@ enum StepKind {
   ideBind,
   ceiba,
   chronicle,
+  helperAct,
   http;
 
   String get wireValue => switch (this) {
@@ -12,6 +13,7 @@ enum StepKind {
         StepKind.ideBind => 'ide_bind',
         StepKind.ceiba => 'ceiba',
         StepKind.chronicle => 'chronicle',
+        StepKind.helperAct => 'helper_act',
         StepKind.http => 'http',
       };
 
@@ -21,6 +23,7 @@ enum StepKind {
         StepKind.ideBind => '自动绑角',
         StepKind.ceiba => '心悦',
         StepKind.chronicle => '编年4.0',
+        StepKind.helperAct => '助手活动',
         StepKind.http => 'HTTP',
       };
 
@@ -30,6 +33,7 @@ enum StepKind {
         'ide_bind' => StepKind.ideBind,
         'ceiba' => StepKind.ceiba,
         'chronicle' => StepKind.chronicle,
+        'helper_act' => StepKind.helperAct,
         _ => StepKind.http,
       };
 }
@@ -236,6 +240,208 @@ class ChronicleStepConfig {
       );
 }
 
+class ExchangePriorityPref {
+  const ExchangePriorityPref({
+    required this.key,
+    this.enabled = true,
+  });
+
+  final String key;
+  final bool enabled;
+
+  ExchangePriorityPref copyWith({String? key, bool? enabled}) =>
+      ExchangePriorityPref(
+        key: key ?? this.key,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'key': key,
+        'enabled': enabled,
+      };
+
+  factory ExchangePriorityPref.fromJson(Map<String, dynamic> json) =>
+      ExchangePriorityPref(
+        key: (json['key'] ?? '').toString(),
+        enabled: json['enabled'] != false,
+      );
+}
+
+class ExchangePriorityItem {
+  const ExchangePriorityItem({
+    required this.key,
+    required this.label,
+    this.matchKeyword = '',
+    this.rewardId,
+    this.cost,
+    this.userLimit,
+    this.enabled = true,
+  });
+
+  final String key;
+  final String label;
+  final String matchKeyword;
+  final String? rewardId;
+  final int? cost;
+  final int? userLimit;
+  final bool enabled;
+
+  ExchangePriorityItem copyWith({
+    String? key,
+    String? label,
+    String? matchKeyword,
+    String? rewardId,
+    int? cost,
+    int? userLimit,
+    bool? enabled,
+  }) =>
+      ExchangePriorityItem(
+        key: key ?? this.key,
+        label: label ?? this.label,
+        matchKeyword: matchKeyword ?? this.matchKeyword,
+        rewardId: rewardId ?? this.rewardId,
+        cost: cost ?? this.cost,
+        userLimit: userLimit ?? this.userLimit,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'key': key,
+        'label': label,
+        if (matchKeyword.isNotEmpty) 'matchKeyword': matchKeyword,
+        if (rewardId != null && rewardId!.isNotEmpty) 'rewardId': rewardId,
+        if (cost != null) 'cost': cost,
+        if (userLimit != null) 'userLimit': userLimit,
+        'enabled': enabled,
+      };
+
+  factory ExchangePriorityItem.fromJson(Map<String, dynamic> json) =>
+      ExchangePriorityItem(
+        key: (json['key'] ?? '').toString(),
+        label: (json['label'] ?? '').toString(),
+        matchKeyword: (json['matchKeyword'] ?? '').toString(),
+        rewardId: json['rewardId']?.toString(),
+        cost: json['cost'] is num ? (json['cost'] as num).toInt() : null,
+        userLimit:
+            json['userLimit'] is num ? (json['userLimit'] as num).toInt() : null,
+        enabled: json['enabled'] != false,
+      );
+}
+
+List<ExchangePriorityItem> resolveOrderedExchangeCatalog(
+  List<ExchangePriorityItem> catalog,
+  List<ExchangePriorityPref>? prefs,
+) {
+  if (catalog.isEmpty) return const [];
+  if (prefs == null || prefs.isEmpty) return List.unmodifiable(catalog);
+  final byKey = {for (final item in catalog) item.key: item};
+  final seen = <String>{};
+  final ordered = <ExchangePriorityItem>[];
+  for (final pref in prefs) {
+    final item = byKey[pref.key];
+    if (item == null || !seen.add(pref.key)) continue;
+    ordered.add(item.copyWith(enabled: pref.enabled));
+  }
+  for (final item in catalog) {
+    if (seen.add(item.key)) ordered.add(item);
+  }
+  return List.unmodifiable(ordered);
+}
+
+class HelperActStepConfig {
+  const HelperActStepConfig({
+    this.baseUrl = 'https://dzhu.qq.com/zangyi/activity/act',
+    this.routePrefix = 'treasure',
+    required this.activityId,
+    this.source = 'dz',
+    this.gameId = '10014',
+    this.cGameId = '1006',
+    this.referer,
+    this.topicId,
+    this.shareTaskFallbackId,
+    this.completeTasks = true,
+    this.doLottery = true,
+    this.maxLotteryDraws = 50,
+    this.claimCumRewards = true,
+    this.autoExchange = true,
+    this.truncateExchange = true,
+    this.currencyName = '灵石',
+    this.exchangeCatalog = const [],
+  });
+
+  final String baseUrl;
+  final String routePrefix;
+  final String activityId;
+  final String source;
+  final String gameId;
+  final String cGameId;
+  final String? referer;
+  final String? topicId;
+  final String? shareTaskFallbackId;
+  final bool completeTasks;
+  final bool doLottery;
+  final int maxLotteryDraws;
+  final bool claimCumRewards;
+  final bool autoExchange;
+  final bool truncateExchange;
+  final String currencyName;
+  final List<ExchangePriorityItem> exchangeCatalog;
+
+  Map<String, dynamic> toJson() => {
+        'baseUrl': baseUrl,
+        'routePrefix': routePrefix,
+        'activityId': activityId,
+        'source': source,
+        'gameId': gameId,
+        'cGameId': cGameId,
+        if (referer != null && referer!.isNotEmpty) 'referer': referer,
+        if (topicId != null && topicId!.isNotEmpty) 'topicId': topicId,
+        if (shareTaskFallbackId != null && shareTaskFallbackId!.isNotEmpty)
+          'shareTaskFallbackId': shareTaskFallbackId,
+        'completeTasks': completeTasks,
+        'doLottery': doLottery,
+        'maxLotteryDraws': maxLotteryDraws,
+        'claimCumRewards': claimCumRewards,
+        'autoExchange': autoExchange,
+        'truncateExchange': truncateExchange,
+        'currencyName': currencyName,
+        if (exchangeCatalog.isNotEmpty)
+          'exchangeCatalog': exchangeCatalog.map((e) => e.toJson()).toList(),
+      };
+
+  factory HelperActStepConfig.fromJson(Map<String, dynamic> json) {
+    final rawCatalog = json['exchangeCatalog'];
+    return HelperActStepConfig(
+      baseUrl: (json['baseUrl'] ?? 'https://dzhu.qq.com/zangyi/activity/act')
+          .toString(),
+      routePrefix: (json['routePrefix'] ?? 'treasure').toString(),
+      activityId: (json['activityId'] ?? '').toString(),
+      source: (json['source'] ?? 'dz').toString(),
+      gameId: (json['gameId'] ?? '10014').toString(),
+      cGameId: (json['cGameId'] ?? '1006').toString(),
+      referer: json['referer']?.toString(),
+      topicId: json['topicId']?.toString(),
+      shareTaskFallbackId: json['shareTaskFallbackId']?.toString(),
+      completeTasks: json['completeTasks'] != false,
+      doLottery: json['doLottery'] != false,
+      maxLotteryDraws: json['maxLotteryDraws'] is num
+          ? (json['maxLotteryDraws'] as num).toInt()
+          : 50,
+      claimCumRewards: json['claimCumRewards'] != false,
+      autoExchange: json['autoExchange'] != false,
+      truncateExchange: json['truncateExchange'] != false,
+      currencyName: (json['currencyName'] ?? '灵石').toString(),
+      exchangeCatalog: rawCatalog is List
+          ? rawCatalog
+              .whereType<Map<String, dynamic>>()
+              .map(ExchangePriorityItem.fromJson)
+              .where((e) => e.key.isNotEmpty && e.label.isNotEmpty)
+              .toList()
+          : const [],
+    );
+  }
+}
+
 class HttpStepConfig {
   const HttpStepConfig({
     required this.url,
@@ -291,6 +497,7 @@ class ActivityStep {
     this.ideBind,
     this.ceiba,
     this.chronicle,
+    this.helperAct,
     this.http,
   });
 
@@ -305,6 +512,7 @@ class ActivityStep {
   final IdeBindStepConfig? ideBind;
   final CeibaStepConfig? ceiba;
   final ChronicleStepConfig? chronicle;
+  final HelperActStepConfig? helperAct;
   final HttpStepConfig? http;
 
   ActivityStep copyWith({
@@ -319,6 +527,7 @@ class ActivityStep {
     IdeBindStepConfig? ideBind,
     CeibaStepConfig? ceiba,
     ChronicleStepConfig? chronicle,
+    HelperActStepConfig? helperAct,
     HttpStepConfig? http,
   }) {
     return ActivityStep(
@@ -333,6 +542,7 @@ class ActivityStep {
       ideBind: ideBind ?? this.ideBind,
       ceiba: ceiba ?? this.ceiba,
       chronicle: chronicle ?? this.chronicle,
+      helperAct: helperAct ?? this.helperAct,
       http: http ?? this.http,
     );
   }
@@ -349,6 +559,7 @@ class ActivityStep {
         if (ideBind != null) 'ideBind': ideBind!.toJson(),
         if (ceiba != null) 'ceiba': ceiba!.toJson(),
         if (chronicle != null) 'chronicle': chronicle!.toJson(),
+        if (helperAct != null) 'helperAct': helperAct!.toJson(),
         if (http != null) 'http': http!.toJson(),
       };
 
@@ -376,6 +587,11 @@ class ActivityStep {
       chronicle: json['chronicle'] is Map<String, dynamic>
           ? ChronicleStepConfig.fromJson(
               json['chronicle'] as Map<String, dynamic>,
+            )
+          : null,
+      helperAct: json['helperAct'] is Map<String, dynamic>
+          ? HelperActStepConfig.fromJson(
+              json['helperAct'] as Map<String, dynamic>,
             )
           : null,
       http: json['http'] is Map<String, dynamic>

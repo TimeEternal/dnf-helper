@@ -1,3 +1,5 @@
+import 'activity_models.dart';
+
 const String kDnfQqConnectAppId = '101491592';
 const String kDnfAmsTargetQqAppId = '1107991855';
 
@@ -81,6 +83,7 @@ class AccountProfile {
     this.lastLoginAt,
     this.helperAuth,
     this.helperIdentity,
+    this.exchangePriorities = const {},
   });
 
   final String id;
@@ -96,6 +99,7 @@ class AccountProfile {
   final String? lastLoginAt;
   final DnfHelperCredentials? helperAuth;
   final String? helperIdentity;
+  final Map<String, List<ExchangePriorityPref>> exchangePriorities;
 
   String get displayName {
     if (nickname?.trim().isNotEmpty == true) return nickname!;
@@ -123,6 +127,7 @@ class AccountProfile {
     Object? lastLoginAt = _unset,
     Object? helperAuth = _unset,
     Object? helperIdentity = _unset,
+    Map<String, List<ExchangePriorityPref>>? exchangePriorities,
   }) {
     return AccountProfile(
       id: id ?? this.id,
@@ -148,6 +153,7 @@ class AccountProfile {
       helperIdentity: identical(helperIdentity, _unset)
           ? this.helperIdentity
           : helperIdentity as String?,
+      exchangePriorities: exchangePriorities ?? this.exchangePriorities,
     );
   }
 
@@ -165,10 +171,32 @@ class AccountProfile {
     'lastLoginAt': lastLoginAt,
     if (helperAuth != null) 'helperAuth': helperAuth!.toJson(),
     if (helperIdentity != null) 'helperIdentity': helperIdentity,
+    if (exchangePriorities.isNotEmpty)
+      'exchangePriorities': {
+        for (final entry in exchangePriorities.entries)
+          entry.key: entry.value.map((e) => e.toJson()).toList(),
+      },
   };
 
   factory AccountProfile.fromJson(Map<String, dynamic> json) {
     final helperJson = json['helperAuth'];
+    final rawPriorities = json['exchangePriorities'];
+    final priorities = <String, List<ExchangePriorityPref>>{};
+    if (rawPriorities is Map) {
+      for (final entry in rawPriorities.entries) {
+        final list = entry.value;
+        if (list is List) {
+          final parsed = list
+              .whereType<Map<String, dynamic>>()
+              .map(ExchangePriorityPref.fromJson)
+              .where((e) => e.key.isNotEmpty)
+              .toList();
+          if (parsed.isNotEmpty) {
+            priorities[entry.key.toString()] = parsed;
+          }
+        }
+      }
+    }
     return AccountProfile(
       id: (json['id'] ?? 'default').toString(),
       label: (json['label'] ?? '默认 QQ 账号').toString(),
@@ -186,6 +214,7 @@ class AccountProfile {
           ? DnfHelperCredentials.fromJson(helperJson)
           : null,
       helperIdentity: json['helperIdentity']?.toString(),
+      exchangePriorities: priorities,
     );
   }
 }

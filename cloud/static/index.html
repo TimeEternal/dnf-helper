@@ -570,6 +570,10 @@
         const helperState = auth
           ? auth.helperState
           : (a.hasHelperAuth ? 'unknown' : 'none');
+        const priorityCount = a.exchangePriorities ? Object.keys(a.exchangePriorities).length : 0;
+        const priorityBadge = priorityCount > 0
+          ? `<span class="pill pill-primary">兑换优先级已同步 (${priorityCount})</span>`
+          : '';
         const runBadge = last
           ? `<span class="pill pill-muted">上次成功 ${last.successCount} · 奖励 ${(last.rewards || []).length}</span>`
           : '<span class="pill pill-muted">待首次执行</span>';
@@ -588,6 +592,7 @@
                   ${renderChanPill('官网/心悦', webState)}
                   ${renderChanPill('DNF助手', helperState)}
                   ${a.hasIyuuToken ? `<span class="pill pill-primary">微信推送 (${esc(a.iyuuTokenMasked)})</span>` : '<span class="pill pill-muted">未开启推送</span>'}
+                  ${priorityBadge}
                   ${runBadge}
                 </div>
                 <div class="muted" style="margin-top: 4px;">

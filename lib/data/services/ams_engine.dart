@@ -6,6 +6,7 @@ import '../../domain/models/run_models.dart';
 import 'chronicle_engine.dart';
 import 'direct_http_client.dart';
 import 'gtk_utils.dart';
+import 'helper_act_engine.dart';
 import 'response_parser.dart';
 
 abstract class CookieResolver {
@@ -592,6 +593,20 @@ Future<StepExecutionResult> executeActivityStep({
         fetcher: fetcher,
         cookieResolver: cookieResolver,
         roleProvider: roleProvider,
+      );
+    }
+
+    if (step.kind == StepKind.helperAct) {
+      return await runHelperActAutomation(
+        account: account,
+        activityId: activity.id,
+        activityName: activity.name,
+        stepId: step.id,
+        stepName: step.name,
+        config: step.helperAct ?? const HelperActStepConfig(activityId: ''),
+        fetcher: fetcher,
+        onSubLog: onSubLog,
+        sleep: sleep,
       );
     }
 

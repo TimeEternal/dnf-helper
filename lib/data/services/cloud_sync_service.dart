@@ -181,6 +181,40 @@ class CloudSyncService {
     }
   }
 
+  Future<({bool ok, String message})> syncAccountExchangePriorities({
+    required String serverUrl,
+    required String apiKey,
+    required String uin,
+    required Map<String, List<ExchangePriorityPref>> exchangePriorities,
+  }) async {
+    final base = normalizeServerBaseUrl(serverUrl);
+    if (base.isEmpty || apiKey.trim().isEmpty || uin.trim().isEmpty) {
+      return (ok: false, message: '缺少云端服务器配置或 QQ 号');
+    }
+    try {
+      final payload = <String, dynamic>{
+        'exchangePriorities': {
+          for (final entry in exchangePriorities.entries)
+            entry.key: entry.value.map((e) => e.toJson()).toList(),
+        },
+      };
+      final res = await _requestJson(
+        '$base/api/accounts/${Uri.encodeComponent(uin.trim())}',
+        method: 'PATCH',
+        apiKey: apiKey,
+        body: payload,
+      );
+      final data = res.json;
+      if (res.statusCode == 200 && data != null && data['ok'] == true) {
+        return (ok: true, message: '已同步兑换优先级到云服务器');
+      }
+      final errMsg = data?['detail'] ?? data?['message'] ?? 'HTTP ${res.statusCode}';
+      return (ok: false, message: '同步云端优先级失败：$errMsg');
+    } catch (e) {
+      return (ok: false, message: '连接云端服务器失败：$e');
+    }
+  }
+
   Future<({bool ok, String message})> triggerCloudRun({
     required String serverUrl,
     required String apiKey,

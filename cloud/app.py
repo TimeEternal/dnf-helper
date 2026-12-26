@@ -55,6 +55,7 @@ class AccountPatchBody(BaseModel):
     enabled: Optional[bool] = None
     label: Optional[str] = None
     iyuuToken: Optional[str] = None
+    exchangePriorities: Optional[dict[str, list[dict[str, Any]]]] = None
 
 
 class SettingsUpdateBody(BaseModel):
@@ -578,6 +579,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             enabled=body.enabled,
             label=body.label,
             iyuu_token=body.iyuuToken,
+            exchange_priorities=body.exchangePriorities,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"未找到托管账号 {uin}")

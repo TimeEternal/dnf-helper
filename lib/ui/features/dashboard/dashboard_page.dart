@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../auth/qq_login_webview_page.dart';
 import '../account/account_picker.dart';
 import 'activity_editor_sheet.dart';
+import 'exchange_priority_sheet.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({
@@ -369,11 +370,14 @@ class _DashboardPageState extends State<DashboardPage> {
     }
 
     final isChronicle = activity.steps.any((s) => s.kind == StepKind.chronicle);
+    final isHelperAct = activity.steps.any((s) => s.kind == StepKind.helperAct);
     return _TileRunState(
       kind: _TileStatusKind.idle,
       subtitle: isChronicle
           ? '编年 4.0 全自动'
-          : '${activity.enabledStepCount} 个步骤 · 待执行',
+          : (isHelperAct
+                ? '助手任务 · 抽奖兑换'
+                : '${activity.enabledStepCount} 个步骤 · 待执行'),
     );
   }
 
@@ -1288,9 +1292,13 @@ class _TileRunState {
 IconData _channelIconFor(ActivityConfig a) {
   final isChronicle =
       a.steps.any((s) => s.kind == StepKind.chronicle) ||
-      a.category.contains('助手') ||
       a.name.contains('编年');
   if (isChronicle) return Icons.auto_stories_rounded;
+  if (a.steps.any((s) => s.kind == StepKind.helperAct) ||
+      a.name.contains('鉴宝')) {
+    return Icons.diamond_rounded;
+  }
+  if (a.category.contains('助手')) return Icons.auto_stories_rounded;
   if (a.category.contains('心悦') || a.name.contains('心悦')) {
     return Icons.workspace_premium_rounded;
   }
@@ -1796,7 +1804,23 @@ class _ActivityDetailSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final iconData = _channelIconFor(activity);
-    final isFeatured = activity.steps.any((s) => s.kind == StepKind.chronicle);
+    final isFeatured = activity.steps.any(
+      (s) => s.kind == StepKind.chronicle || s.kind == StepKind.helperAct,
+    );
+    final helperExchangeStep = activity.steps
+        .where(
+          (s) =>
+              s.kind == StepKind.helperAct &&
+              (s.helperAct?.exchangeCatalog.isNotEmpty ?? false),
+        )
+        .firstOrNull;
+    final exchangeConfig = helperExchangeStep?.helperAct;
+    final orderedExchange = exchangeConfig != null
+        ? resolveOrderedExchangeCatalog(
+            exchangeConfig.exchangeCatalog,
+            controller.currentAccount.exchangePriorities[activity.id],
+          )
+        : const <ExchangePriorityItem>[];
     final stepResults = (controller.latestSummary?.results ?? const [])
         .where((r) => r.activityId == activity.id)
         .toList();
@@ -1961,6 +1985,148 @@ class _ActivityDetailSheet extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (exchangeConfig != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: c.canvas,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '兑换优先级（截断式）',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: c.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '必须兑满当前第一顺位（或售罄）才会兑换下一项',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: c.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              FilledButton.tonalIcon(
+                                onPressed: () async {
+                                  final saved =
+                                      await ExchangePrioritySheet.show(
+                                    context,
+                                    activityName: activity.name,
+                                    currencyName: exchangeConfig.currencyName,
+                                    catalog: exchangeConfig.exchangeCatalog,
+                                    truncateExchange:
+                                        exchangeConfig.truncateExchange,
+                                    initialPrefs: controller.currentAccount
+                                        .exchangePriorities[activity.id],
+                                  );
+                                  if (saved == null) return;
+                                  final res = await controller
+                                      .saveExchangePriorities(
+                                    activity.id,
+                                    saved,
+                                  );
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(res.message)),
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.low_priority_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('调整'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Builder(
+                            builder: (_) {
+                              final enabledItems = orderedExchange
+                                  .where((e) => e.enabled)
+                                  .toList();
+                              if (enabledItems.isEmpty) {
+                                return Text(
+                                  '已暂停自动兑换（仅积攒${exchangeConfig.currencyName}）',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: c.textMuted,
+                                  ),
+                                );
+                              }
+                              return Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (var i = 0;
+                                      i < enabledItems.length && i < 4;
+                                      i++)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 9,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: i == 0
+                                            ? c.accentSoft
+                                            : c.surface,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '${i + 1}. ${enabledItems[i].label}',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: i == 0
+                                              ? FontWeight.w600
+                                              : FontWeight.w400,
+                                          color: i == 0
+                                              ? c.accent
+                                              : c.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  if (enabledItems.length > 4)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 9,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: c.surface,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '共 ${enabledItems.length} 项',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: c.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 18),
 
                   // Recent results or step list

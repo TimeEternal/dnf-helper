@@ -551,6 +551,7 @@ class CloudStorage:
             "cookieCount": len(cookies),
             "updatedAt": entry.get("updatedAt") or "",
             "authStatus": entry.get("authStatus"),
+            "exchangePriorities": account.get("exchangePriorities") if isinstance(account.get("exchangePriorities"), dict) else {},
             "lastRunAt": entry.get("lastRunAt"),
             "lastSummary": entry.get("lastSummary"),
         }
@@ -639,6 +640,7 @@ class CloudStorage:
         enabled: Optional[bool] = None,
         label: Optional[str] = None,
         iyuu_token: Optional[str] = None,
+        exchange_priorities: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         async with self._lock:
             entry = self._accounts.get(uin)
@@ -650,6 +652,27 @@ class CloudStorage:
                 entry["label"] = label.strip()
             if iyuu_token is not None:
                 entry["iyuuToken"] = iyuu_token.strip()
+            if exchange_priorities is not None:
+                account = dict(entry.get("account") or {})
+                cleaned: dict[str, list[dict[str, Any]]] = {}
+                for act_id, raw_list in exchange_priorities.items():
+                    if not isinstance(raw_list, list):
+                        continue
+                    items: list[dict[str, Any]] = []
+                    for item in raw_list:
+                        if not isinstance(item, dict):
+                            continue
+                        key = str(item.get("key") or "").strip()
+                        if not key:
+                            continue
+                        items.append({"key": key, "enabled": item.get("enabled", True) is not False})
+                    if items:
+                        cleaned[str(act_id)] = items
+                if cleaned:
+                    account["exchangePriorities"] = cleaned
+                else:
+                    account.pop("exchangePriorities", None)
+                entry["account"] = account
             entry["updatedAt"] = now_shanghai_iso()
             self._accounts[uin] = entry
             self._write_json_atomic(self.accounts_path, self._accounts)

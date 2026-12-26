@@ -2176,6 +2176,605 @@ async def _execute_ide_auto_bind(
     }
 
 
+def _format_helper_reward_list(raw_list: Any) -> str:
+    if not isinstance(raw_list, list):
+        return ""
+    parts: list[str] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        num_val = _as_int(item.get("num"))
+        if num_val is not None and num_val > 0:
+            parts.append(f"{name}×{num_val}")
+        else:
+            parts.append(name)
+    return "、".join(parts)
+
+
+def _as_bool(v: Any) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1")
+    return False
+
+
+def _resolve_ordered_exchange_catalog(
+    catalog: list[dict[str, Any]],
+    prefs: Optional[list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    if not catalog:
+        return []
+    if not prefs:
+        return [dict(item) for item in catalog if isinstance(item, dict)]
+    by_key = {str(item.get("key") or ""): item for item in catalog if isinstance(item, dict)}
+    seen: set[str] = set()
+    ordered: list[dict[str, Any]] = []
+    for pref in prefs:
+        if not isinstance(pref, dict):
+            continue
+        key = str(pref.get("key") or "")
+        item = by_key.get(key)
+        if item is None or key in seen:
+            continue
+        seen.add(key)
+        merged = dict(item)
+        merged["enabled"] = pref.get("enabled", True) is not False
+        ordered.append(merged)
+    for item in catalog:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "")
+        if key and key not in seen:
+            seen.add(key)
+            ordered.append(dict(item))
+    return ordered
+
+
+def _find_matching_exchange_item(
+    pref: dict[str, Any],
+    live_items: list[dict[str, Any]],
+) -> Optional[dict[str, Any]]:
+    target_id = str(pref.get("rewardId") or "").strip()
+    if target_id:
+        for item in live_items:
+            if str(item.get("id") or "").strip() == target_id:
+                return item
+    keyword = str(pref.get("matchKeyword") or pref.get("label") or "").strip().lower()
+    if not keyword:
+        return None
+    for item in live_items:
+        full = _format_helper_reward_list(item.get("rewardList")).lower()
+        raw_name = str(item.get("name") or "").strip().lower()
+        if full == keyword or raw_name == keyword or full.startswith(keyword) or raw_name.startswith(keyword):
+            return item
+    for item in live_items:
+        full = _format_helper_reward_list(item.get("rewardList")).lower()
+        raw_name = str(item.get("name") or "").strip().lower()
+        if keyword in full or keyword in raw_name:
+            return item
+    return None
+
+
+async def run_helper_act_automation(
+    *,
+    account: dict[str, Any],
+    activity_id: str,
+    activity_name: str,
+    step_id: str,
+    step_name: str,
+    config: dict[str, Any],
+    client: httpx.AsyncClient,
+    cookie_jar: CookieJar,
+    on_sub_log: Optional[Callable[[str, str], None]] = None,
+) -> dict[str, Any]:
+    """Generic DNF Helper zangyi/activity automation with strict truncated priority exchange."""
+    t0 = time.monotonic()
+    timestamp = now_shanghai_iso()
+    helper = account.get("helperAuth") if isinstance(account.get("helperAuth"), dict) else {}
+    user_id = str(helper.get("userId") or "").strip()
+    token = str(helper.get("token") or "").strip()
+
+    if not user_id or not token:
+        return {
+            "stepId": step_id,
+            "stepName": step_name,
+            "activityId": activity_id,
+            "activityName": activity_name,
+            "outcome": "not_qualified",
+            "retCode": "NO_HELPER_TOKEN",
+            "message": "尚未配置 DNF 助手凭据（userId / token），请先在客户端完成「QQ 一码双登」",
+            "rewards": [],
+            "rawPreview": "missing helperAuth.userId or helperAuth.token",
+            "durationMs": int((time.monotonic() - t0) * 1000),
+            "timestamp": timestamp,
+        }
+
+    raw_uin = str(helper.get("uin") or account.get("uin") or "")
+    uin = raw_uin if re.match(r"^\d{5,15}$", raw_uin) else re.sub(r"^QC:", "", raw_uin, flags=re.IGNORECASE)
+    base_url = str(config.get("baseUrl") or "https://dzhu.qq.com/zangyi/activity/act").strip()
+    route_prefix = str(config.get("routePrefix") or "treasure").strip()
+    act_param_id = str(config.get("activityId") or "").strip()
+    source = str(config.get("source") or "dz").strip()
+    sub_game_id = str(config.get("gameId") or helper.get("cGameId") or K_CHRONICLE_SUB_GAME_ID).strip()
+    c_game_id = str(config.get("cGameId") or K_CHRONICLE_GAME_ID).strip()
+    referer = str(config.get("referer") or "").strip() or "https://dzhu.qq.com/"
+    origin = _extract_origin(base_url)
+    topic_id = str(config.get("topicId") or "").strip()
+    share_fallback_id = str(config.get("shareTaskFallbackId") or "").strip()
+    complete_tasks = config.get("completeTasks", True) is not False
+    do_lottery = config.get("doLottery", True) is not False
+    max_draws = _as_int(config.get("maxLotteryDraws")) or 50
+    claim_cum = config.get("claimCumRewards", True) is not False
+    auto_exchange = config.get("autoExchange", True) is not False
+    truncate_exchange = config.get("truncateExchange", True) is not False
+    currency_name = str(config.get("currencyName") or "灵石").strip()
+    catalog = config.get("exchangeCatalog") if isinstance(config.get("exchangeCatalog"), list) else []
+
+    area_id = str(account.get("areaId") or "").strip()
+    role_id = str(account.get("roleId") or "").strip() or str(helper.get("uniqueRoleId") or "").strip()
+    verify_header = build_clsq_verify_header(token, uin, user_id)
+
+    async def native_post(sub_path: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        payload = {
+            "userId": user_id,
+            "token": token,
+            "cGameId": c_game_id,
+            "cCurrentGameId": sub_game_id,
+            "gameId": sub_game_id,
+            "cLoginType": "1",
+            "cSystem": "android",
+            "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
+            "cClientVersionName": K_CHRONICLE_VERSION_NAME,
+            "cRand": str(int(time.time() * 1000)),
+            "uin": uin,
+            **(extra or {}),
+        }
+        res = await direct_fetch(
+            client,
+            cookie_jar,
+            f"https://api.dnfhelper.qq.com{sub_path}",
+            method="POST",
+            headers={
+                "Clsq-Verify": verify_header,
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "User-Agent": f"GameHelper/{K_CHRONICLE_VERSION_NAME} Android",
+            },
+            body=urlencode({k: v for k, v in payload.items() if v}),
+        )
+        decoded = parse_loose_json(res.text_utf8())
+        return decoded if isinstance(decoded, dict) else {"returnCode": -1, "returnMsg": res.text_utf8()[:200]}
+
+    if not role_id or not area_id:
+        try:
+            role_res = await native_post("/game/mainroles")
+            data = role_res.get("data")
+            if isinstance(data, list) and data:
+                chosen = next((x for x in data if isinstance(x, dict) and _as_int(x.get("isMainRole")) == 1), None)
+                if chosen is None:
+                    chosen = next((x for x in data if isinstance(x, dict)), None)
+                if isinstance(chosen, dict):
+                    if not role_id:
+                        role_id = str(chosen.get("roleId") or chosen.get("sRoleId") or chosen.get("uniqueRoleId") or "").strip()
+                    if not area_id:
+                        area_id = str(chosen.get("serverId") or chosen.get("areaId") or chosen.get("sPartition") or "").strip()
+        except Exception:
+            pass
+
+    async def act_post(action: str, extra: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        sep = "&" if "?" in base_url else "?"
+        url = f"{base_url}{sep}r={route_prefix}/{action}"
+        payload: dict[str, str] = {
+            "gameId": sub_game_id,
+            "cCurrentGameId": sub_game_id,
+            "cGameId": c_game_id,
+            "userId": user_id,
+            "token": token,
+            "cClientVersionCode": K_CHRONICLE_VERSION_CODE,
+            "activityId": act_param_id,
+            "source": source,
+        }
+        if area_id:
+            payload["areaId"] = area_id
+            payload["serverId"] = area_id
+        if role_id:
+            payload["originalRoleId"] = role_id
+        if extra:
+            payload.update(extra)
+        res = await direct_fetch(
+            client,
+            cookie_jar,
+            url,
+            method="POST",
+            headers={
+                "Clsq-Verify": verify_header,
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "Referer": referer,
+                "Origin": origin,
+                "User-Agent": K_CHRONICLE_WEBVIEW_UA,
+            },
+            body=urlencode({k: v for k, v in payload.items() if v}),
+        )
+        decoded = parse_loose_json(res.text_utf8())
+        return decoded if isinstance(decoded, dict) else {"result": -1, "returnCode": -1, "returnMsg": res.text_utf8()[:200]}
+
+    async def fetch_likeable_moment_id() -> Optional[str]:
+        probes: list[tuple[str, dict[str, str]]] = []
+        if topic_id:
+            probes.append(("/moment/topicmoments", {"topicId": topic_id, "id": topic_id, "page": "1", "pageSize": "10"}))
+        probes.extend([
+            ("/moment/getlastmoment", {"page": "1", "pageSize": "10", "num": "10"}),
+            ("/moment/cirrecomoments", {"page": "1", "pageSize": "10", "num": "10"}),
+            ("/moment/home", {"page": "1", "pageSize": "10", "num": "10", "type": "0"}),
+        ])
+        for ep, ex in probes:
+            try:
+                feed = await native_post(ep, ex)
+                data = feed.get("data")
+                candidates: list[Any] = []
+                if isinstance(data, dict):
+                    candidates.extend([data.get(k) for k in ("list", "moments", "momentList", "feedList", "feeds", "items")])
+                candidates.append(feed.get("list"))
+                if isinstance(data, list):
+                    candidates.append(data)
+                for arr in candidates:
+                    if not isinstance(arr, list):
+                        continue
+                    for entry in arr:
+                        if not isinstance(entry, dict):
+                            continue
+                        nested = entry.get("moment") if isinstance(entry.get("moment"), dict) else entry
+                        mid = str(
+                            nested.get("momentId")
+                            or nested.get("id")
+                            or nested.get("iId")
+                            or entry.get("momentId")
+                            or entry.get("id")
+                            or ""
+                        ).strip()
+                        if mid and mid != "0":
+                            return mid
+            except Exception:
+                continue
+        return None
+
+    def is_auth_expired_resp(resp: dict[str, Any]) -> bool:
+        return _as_int(resp.get("returnCode")) == -30003
+
+    def is_ok_resp(resp: dict[str, Any]) -> bool:
+        rc = _as_int(resp.get("returnCode"))
+        rs = _as_int(resp.get("result"))
+        return rc == 0 and (rs is None or rs == 0)
+
+    def build_auth_expired(resp: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "stepId": step_id,
+            "stepName": step_name,
+            "activityId": activity_id,
+            "activityName": activity_name,
+            "outcome": "auth_expired",
+            "retCode": "-30003",
+            "message": "DNF 助手登录态失效（token 过期或已在手机/模拟器另行登录），请重新「QQ 一码双登」后同步",
+            "rewards": [],
+            "rawPreview": json.dumps(resp, ensure_ascii=False)[:260],
+            "durationMs": int((time.monotonic() - t0) * 1000),
+            "timestamp": timestamp,
+        }
+
+    rewards: list[str] = []
+    tasks_completed = 0
+    tasks_claimed = 0
+    draws_done = 0
+    total_stone_gained = 0
+    cum_claimed = 0
+    exchanged_count = 0
+    exchange_note: Optional[str] = None
+
+    try:
+        info_resp = await act_post("getInfo")
+        if is_auth_expired_resp(info_resp):
+            return build_auth_expired(info_resp)
+        if not is_ok_resp(info_resp) or not isinstance(info_resp.get("data"), dict):
+            return {
+                "stepId": step_id,
+                "stepName": step_name,
+                "activityId": activity_id,
+                "activityName": activity_name,
+                "outcome": "error",
+                "retCode": str(info_resp.get("returnCode") or ""),
+                "message": str(info_resp.get("returnMsg") or info_resp.get("msg") or "获取活动信息失败"),
+                "rewards": [],
+                "rawPreview": json.dumps(info_resp, ensure_ascii=False)[:260],
+                "durationMs": int((time.monotonic() - t0) * 1000),
+                "timestamp": timestamp,
+            }
+
+        info: dict[str, Any] = dict(info_resp["data"])
+        stone = _as_int(info.get("stone")) or 0
+        remain_times = _as_int(info.get("remainTimes")) or 0
+        used_times = _as_int(info.get("usedTimes")) or 0
+        if on_sub_log:
+            on_sub_log("info", f"初始状态：{currency_name}={stone}，剩余抽奖次数={remain_times}，累计消耗={used_times}")
+
+        async def refresh_info() -> bool:
+            nonlocal info, stone, remain_times, used_times
+            nxt = await act_post("getInfo")
+            if is_auth_expired_resp(nxt):
+                return False
+            if is_ok_resp(nxt) and isinstance(nxt.get("data"), dict):
+                info = dict(nxt["data"])
+                if _as_int(info.get("stone")) is not None:
+                    stone = _as_int(info.get("stone")) or 0
+                if _as_int(info.get("remainTimes")) is not None:
+                    remain_times = _as_int(info.get("remainTimes")) or 0
+                if _as_int(info.get("usedTimes")) is not None:
+                    used_times = _as_int(info.get("usedTimes")) or 0
+            return True
+
+        # 1. Tasks
+        if complete_tasks:
+            tasks = [t for t in (info.get("taskList") or []) if isinstance(t, dict)]
+            triggered = False
+            for task in tasks:
+                if (_as_int(task.get("status")) or 0) != 0:
+                    continue
+                t_id = str(task.get("id") or "").strip()
+                t_type = str(task.get("type") or "").strip()
+                t_title = str(task.get("title") or t_id).strip()
+                if t_type == "share" or (share_fallback_id and t_id == share_fallback_id):
+                    target_id = t_id or share_fallback_id
+                    res = await act_post("taskComplete", {"taskId": target_id} if target_id else {})
+                    if is_auth_expired_resp(res):
+                        return build_auth_expired(res)
+                    if is_ok_resp(res):
+                        tasks_completed += 1
+                        triggered = True
+                        if on_sub_log:
+                            on_sub_log("info", f"已完成分享任务【{t_title}】")
+                    await asyncio.sleep(0.35)
+                elif t_type in ("dz_view", "click_jump"):
+                    mid = await fetch_likeable_moment_id()
+                    if mid:
+                        await native_post("/moment/detail", {"momentId": mid})
+                        like_extra = {"momentId": mid, "type": "1"}
+                        if role_id:
+                            like_extra["roleId"] = role_id
+                        like_res = await native_post("/moment/like", like_extra)
+                        triggered = True
+                        if on_sub_log:
+                            on_sub_log("info", f"执行任务【{t_title}】动态点赞 (momentId={mid}) => ret={like_res.get('returnCode', like_res.get('result', 'ok'))}")
+                        await asyncio.sleep(0.5)
+                    if not await refresh_info():
+                        return build_auth_expired({"returnCode": -30003})
+                    updated = next((x for x in (info.get("taskList") or []) if isinstance(x, dict) and str(x.get("id") or "") == t_id), None)
+                    ref_status = _as_int((updated or {}).get("status")) or 0
+                    if ref_status == 1:
+                        tasks_completed += 1
+                    elif ref_status == 0 and t_id:
+                        fb = await act_post("taskComplete", {"taskId": t_id})
+                        if is_auth_expired_resp(fb):
+                            return build_auth_expired(fb)
+                        if is_ok_resp(fb):
+                            tasks_completed += 1
+                            triggered = True
+            if triggered:
+                if not await refresh_info():
+                    return build_auth_expired({"returnCode": -30003})
+
+            for task in [t for t in (info.get("taskList") or []) if isinstance(t, dict) and _as_int(t.get("status")) == 1]:
+                t_id = str(task.get("id") or "").strip()
+                t_title = str(task.get("title") or t_id).strip()
+                if not t_id:
+                    continue
+                pick = await act_post("pickUpTaskReward", {"taskId": t_id})
+                if is_auth_expired_resp(pick):
+                    return build_auth_expired(pick)
+                if is_ok_resp(pick):
+                    tasks_claimed += 1
+                    r_txt = _format_helper_reward_list((pick.get("data") or {}).get("rewardList") if isinstance(pick.get("data"), dict) else None)
+                    if on_sub_log:
+                        on_sub_log("success", f"领取任务【{t_title}】成功{f'：{r_txt}' if r_txt else ''}")
+                await asyncio.sleep(0.35)
+            if tasks_claimed > 0:
+                if not await refresh_info():
+                    return build_auth_expired({"returnCode": -30003})
+
+        # 2. Quick Draw loop
+        if do_lottery and remain_times > 0:
+            while remain_times > 0 and draws_done < max_draws:
+                before_stone = stone
+                draw_res = await act_post("lottery")
+                if is_auth_expired_resp(draw_res):
+                    return build_auth_expired(draw_res)
+                if not is_ok_resp(draw_res):
+                    if on_sub_log:
+                        on_sub_log("warn", f"快速抽奖停止：{draw_res.get('returnMsg') or draw_res.get('returnCode')}")
+                    break
+                draws_done += 1
+                data = draw_res.get("data") if isinstance(draw_res.get("data"), dict) else {}
+                nxt_stone = _as_int(data.get("stone"))
+                gained = _as_int(data.get("addStone"))
+                if gained is None:
+                    gained = _as_int(data.get("gainStone"))
+                if gained is None:
+                    gained = (nxt_stone - before_stone) if nxt_stone is not None else 0
+                if nxt_stone is not None:
+                    stone = nxt_stone
+                elif gained > 0:
+                    stone += gained
+                if gained > 0:
+                    total_stone_gained += gained
+                nxt_remain = _as_int(data.get("remainTimes"))
+                remain_times = nxt_remain if nxt_remain is not None else (remain_times - 1)
+                if on_sub_log:
+                    g_txt = f"+{gained} {currency_name}，" if gained > 0 else ""
+                    on_sub_log("success", f"快速抽奖 #{draws_done}：{g_txt}当前 {currency_name}={stone}，剩余次数={remain_times}")
+                if remain_times > 0 and draws_done < max_draws:
+                    await asyncio.sleep(0.45)
+            if not await refresh_info():
+                return build_auth_expired({"returnCode": -30003})
+
+        # 3. Cumulative rewards
+        if claim_cum:
+            for item in [c for c in (info.get("cumRewardList") or []) if isinstance(c, dict) and _as_int(c.get("status")) == 1]:
+                r_id = str(item.get("id") or "").strip()
+                label = _format_helper_reward_list(item.get("rewardList"))
+                pick = await act_post("pickUpCumReward", {"rewardId": r_id} if r_id else {})
+                if is_auth_expired_resp(pick):
+                    return build_auth_expired(pick)
+                if is_ok_resp(pick):
+                    cum_claimed += 1
+                    r_name = label or f"累计奖励#{r_id}"
+                    rewards.append(r_name)
+                    if on_sub_log:
+                        on_sub_log("success", f"领取累计奖励：{r_name}")
+                await asyncio.sleep(0.35)
+            if cum_claimed > 0:
+                if not await refresh_info():
+                    return build_auth_expired({"returnCode": -30003})
+
+        # 4. Strict Truncated Priority Exchange
+        if auto_exchange:
+            raw_priorities = account.get("exchangePriorities")
+            user_prefs = raw_priorities.get(activity_id) if isinstance(raw_priorities, dict) else None
+            ordered = _resolve_ordered_exchange_catalog(catalog, user_prefs if isinstance(user_prefs, list) else None)
+            enabled_prefs = [p for p in ordered if p.get("enabled", True) is not False]
+
+            def is_sold_out(it: dict[str, Any]) -> bool:
+                return _as_bool(it.get("totalLimitReached"))
+
+            def is_user_maxed(it: dict[str, Any]) -> bool:
+                if _as_bool(it.get("userLimitReached")):
+                    return True
+                ul = _as_int(it.get("userLimit")) or 0
+                picked = _as_int(it.get("userPickedCount")) or 0
+                return ul > 0 and picked >= ul
+
+            truncated = False
+            for pref in enabled_prefs:
+                if truncated:
+                    break
+                live_items = [x for x in (info.get("exchangeList") or []) if isinstance(x, dict)]
+                live = _find_matching_exchange_item(pref, live_items)
+                if live is None:
+                    continue
+                live_id = str(live.get("id") or "").strip()
+                live_name = _format_helper_reward_list(live.get("rewardList")) or str(pref.get("label") or live_id)
+
+                if is_sold_out(live):
+                    if on_sub_log:
+                        on_sub_log("info", f"优先级【{live_name}】已全服售罄，顺延下一优先目标")
+                    continue
+                if is_user_maxed(live):
+                    if on_sub_log:
+                        on_sub_log("info", f"优先级【{live_name}】已达个人兑换上限，顺延下一优先目标")
+                    continue
+
+                for _ in range(20):
+                    if is_sold_out(live) or is_user_maxed(live):
+                        break
+                    point = _as_int(live.get("point")) or 0
+                    can_redeem = (stone >= point) if live.get("canRedeem") is None else _as_bool(live.get("canRedeem"))
+                    if stone < point:
+                        short = point - stone
+                        msg = f"优先目标【{live_name}】需 {point} {currency_name}（当前 {stone}，差 {short}），{'按截断规则暂停后续兑换' if truncate_exchange else '跳过'}"
+                        exchange_note = msg
+                        if on_sub_log:
+                            on_sub_log("info", msg)
+                        if truncate_exchange:
+                            truncated = True
+                        break
+                    if not can_redeem:
+                        msg = f"优先目标【{live_name}】当前暂不可兑，{'按截断规则暂停后续兑换' if truncate_exchange else '跳过'}"
+                        exchange_note = msg
+                        if on_sub_log:
+                            on_sub_log("info", msg)
+                        if truncate_exchange:
+                            truncated = True
+                        break
+
+                    ex_res = await act_post("exchange", {"rewardId": live_id})
+                    if is_auth_expired_resp(ex_res):
+                        return build_auth_expired(ex_res)
+                    if not is_ok_resp(ex_res):
+                        if on_sub_log:
+                            on_sub_log("warn", f"兑换【{live_name}】失败：{ex_res.get('returnMsg') or ex_res.get('msg') or '失败'}")
+                        if not await refresh_info():
+                            return build_auth_expired({"returnCode": -30003})
+                        live_items = [x for x in (info.get("exchangeList") or []) if isinstance(x, dict)]
+                        refreshed = _find_matching_exchange_item(pref, live_items)
+                        if refreshed is not None and (is_sold_out(refreshed) or is_user_maxed(refreshed)):
+                            break
+                        if truncate_exchange:
+                            truncated = True
+                        break
+
+                    exchanged_count += 1
+                    redeemed_txt = _format_helper_reward_list(
+                        (ex_res.get("data") or {}).get("rewardList") if isinstance(ex_res.get("data"), dict) else None
+                    )
+                    disp = redeemed_txt or live_name
+                    rewards.append(disp)
+                    if on_sub_log:
+                        on_sub_log("success", f"兑换成功：{disp}（消耗 {point} {currency_name}）")
+                    await asyncio.sleep(0.45)
+                    if not await refresh_info():
+                        return build_auth_expired({"returnCode": -30003})
+                    live_items = [x for x in (info.get("exchangeList") or []) if isinstance(x, dict)]
+                    refreshed = _find_matching_exchange_item(pref, live_items)
+                    if refreshed is None:
+                        break
+                    live = refreshed
+
+        did_action = any([tasks_completed, tasks_claimed, draws_done, cum_claimed, exchanged_count])
+        parts: list[str] = []
+        if tasks_claimed > 0:
+            parts.append(f"领任务 {tasks_claimed} 项")
+        if draws_done > 0:
+            g_str = f"(+{total_stone_gained}{currency_name})" if total_stone_gained > 0 else ""
+            parts.append(f"快速抽奖 {draws_done} 次{g_str}")
+        if cum_claimed > 0:
+            parts.append(f"领累计礼 {cum_claimed} 项")
+        if exchanged_count > 0:
+            parts.append(f"兑换 {exchanged_count} 件")
+        parts.append(f"当前{currency_name}={stone}")
+        if exchange_note and exchanged_count == 0:
+            parts.append(exchange_note)
+
+        return {
+            "stepId": step_id,
+            "stepName": step_name,
+            "activityId": activity_id,
+            "activityName": activity_name,
+            "outcome": "success" if did_action else "already_claimed",
+            "retCode": "0",
+            "message": " · ".join(parts) if parts else "今日任务与抽奖均已完成",
+            "rewards": rewards,
+            "rawPreview": f"stone={stone}, remainTimes={remain_times}, usedTimes={used_times}, draws={draws_done}, exchanged={exchanged_count}",
+            "durationMs": int((time.monotonic() - t0) * 1000),
+            "timestamp": timestamp,
+        }
+    except Exception as exc:
+        return {
+            "stepId": step_id,
+            "stepName": step_name,
+            "activityId": activity_id,
+            "activityName": activity_name,
+            "outcome": "error",
+            "retCode": None,
+            "message": f"助手活动执行异常：{exc}",
+            "rewards": rewards,
+            "rawPreview": str(exc),
+            "durationMs": int((time.monotonic() - t0) * 1000),
+            "timestamp": timestamp,
+        }
+
+
 async def execute_activity_step(
     *,
     account: dict[str, Any],
@@ -2201,6 +2800,18 @@ async def execute_activity_step(
                 step=step,
                 client=client,
                 cookie_jar=cookie_jar,
+            )
+        if kind == "helper_act":
+            return await run_helper_act_automation(
+                account=account,
+                activity_id=act_id,
+                activity_name=act_name,
+                step_id=step_id,
+                step_name=step_name,
+                config=step.get("helperAct") if isinstance(step.get("helperAct"), dict) else {},
+                client=client,
+                cookie_jar=cookie_jar,
+                on_sub_log=on_sub_log,
             )
         if kind == "chronicle":
             return await run_chronicle_automation(
@@ -2609,7 +3220,7 @@ async def run_activities_batch(
                         on_sub_log=lambda lvl, msg: emit(lvl, msg, activity_name=act_name, step_name=step_name),
                     )
                     if (
-                        step_kind == "chronicle"
+                        step_kind in ("chronicle", "helper_act")
                         and res["outcome"] == "auth_expired"
                         and not helper_refreshed
                     ):
@@ -2673,7 +3284,7 @@ async def run_activities_batch(
                         step_kind == "ams"
                         and str((step.get("ams") or {}).get("sServiceType") or "").lower() == "djc"
                     )
-                    if step_kind == "chronicle":
+                    if step_kind in ("chronicle", "helper_act"):
                         helper_ran = True
                     elif not is_legacy_daoju:
                         web_ran = True
@@ -2681,7 +3292,7 @@ async def run_activities_batch(
                     if final_res["outcome"] == "auth_expired":
                         if not is_legacy_daoju:
                             auth_expired = True
-                            if step_kind == "chronicle":
+                            if step_kind in ("chronicle", "helper_act"):
                                 helper_auth_expired = True
                             else:
                                 web_auth_expired = True

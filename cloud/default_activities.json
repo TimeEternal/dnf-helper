@@ -1,149 +1,307 @@
 [
   {
-    "id": "live-dnf-a20261102wegame",
-    "name": "WeGame 嘉年华 · DNF福利嘉年华 (12.23止)",
-    "description": "自动绑定默认角色，完成每日分享、见面礼、游园会任务 1~6 硬币及每日幸运抽奖。",
-    "category": "官网活动",
-    "url": "https://dnf.qq.com/cp/a20261102wegame/index.html",
+    "id": "live-dnf-sword-campaign",
+    "name": "DNF 助手 · 登仙录·鉴宝 (1.24止)",
+    "description": "自动完成每日/每周鉴宝任务（进入页面、点赞动态、分享活动）并领帖，直接一键快速抽奖、领鉴宝四重礼，按截断式优先级兑换灵石奖励。",
+    "category": "DNF助手",
+    "url": "https://dzhu.qq.com/fe/dnf/sword-campaign/",
     "enabled": true,
-    "expiresAt": "2026-12-23",
-    "createdAt": "2026-12-16T00:00:00.000Z",
-    "updatedAt": "2026-12-16T00:00:00.000Z",
+    "expiresAt": "2027-01-24",
+    "createdAt": "2026-12-26T00:00:00.000Z",
+    "updatedAt": "2026-12-26T00:00:00.000Z",
     "steps": [
       {
-        "id": "wg-auto-bind",
+        "id": "sword-campaign-auto",
+        "name": "登仙录·鉴宝全自动（日常/周常领帖 + 快速抽奖 + 四重礼 + 截断式优先级兑换）",
+        "enabled": true,
+        "kind": "helper_act",
+        "helperAct": {
+          "baseUrl": "https://dzhu.qq.com/zangyi/activity/act",
+          "routePrefix": "treasure",
+          "activityId": "1064",
+          "source": "dz",
+          "gameId": "10014",
+          "cGameId": "1006",
+          "referer": "https://dzhu.qq.com/fe/dnf/sword-campaign/",
+          "topicId": "407206",
+          "shareTaskFallbackId": "treasure_times_share",
+          "completeTasks": true,
+          "doLottery": true,
+          "maxLotteryDraws": 50,
+          "claimCumRewards": true,
+          "autoExchange": true,
+          "truncateExchange": true,
+          "currencyName": "灵石",
+          "exchangeCatalog": [
+            {
+              "key": "qb_50",
+              "label": "50Q币×1",
+              "matchKeyword": "50Q币",
+              "cost": 30000,
+              "userLimit": 1,
+              "enabled": true
+            },
+            {
+              "key": "amp_10",
+              "label": "+10装备增幅券×1",
+              "matchKeyword": "+10装备增幅券",
+              "cost": 30000,
+              "userLimit": 1,
+              "enabled": true
+            },
+            {
+              "key": "heizuan_30",
+              "label": "黑钻30天×1",
+              "matchKeyword": "黑钻30天",
+              "cost": 20000,
+              "userLimit": 1,
+              "enabled": true
+            },
+            {
+              "key": "qb_5",
+              "label": "5Q币×1",
+              "matchKeyword": "5Q币",
+              "cost": 20000,
+              "userLimit": 1,
+              "enabled": true
+            },
+            {
+              "key": "fatigue_10",
+              "label": "抗疲劳秘药（10点）×1",
+              "matchKeyword": "抗疲劳秘药",
+              "cost": 15000,
+              "userLimit": 1,
+              "enabled": true
+            },
+            {
+              "key": "equip_boost",
+              "label": "装备提升礼盒×1",
+              "matchKeyword": "装备提升礼盒",
+              "cost": 10000,
+              "userLimit": 2,
+              "enabled": true
+            },
+            {
+              "key": "contract_1d",
+              "label": "王者契约礼包(1天)×1",
+              "matchKeyword": "王者契约",
+              "cost": 5000,
+              "userLimit": 5,
+              "enabled": true
+            },
+            {
+              "key": "abyss_ticket",
+              "label": "深渊入场：终末之启示礼盒",
+              "matchKeyword": "终末之启示",
+              "cost": 3000,
+              "userLimit": 10,
+              "enabled": true
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "live-dnf-a20261218dxl",
+    "name": "登仙录 · 引途秘卷 (1.28止)",
+    "description": "自动绑定默认角色，上报编年史/前传/人物六卷参悟与本命法宝分享，领取初入仙途、参悟三卷、六卷参透与测一测四项仙礼。",
+    "category": "官网活动",
+    "url": "https://dnf.qq.com/cp/a20261218dxl/index.html",
+    "enabled": true,
+    "expiresAt": "2027-01-28",
+    "createdAt": "2026-12-26T00:00:00.000Z",
+    "updatedAt": "2026-12-26T00:00:00.000Z",
+    "steps": [
+      {
+        "id": "dxl-auto-bind",
         "name": "自动检查并绑定默认角色",
         "enabled": true,
         "kind": "ide_bind",
         "ideBind": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "queryChartId": "643216",
-          "queryToken": "Eryceg",
-          "commitChartId": "643217",
-          "commitToken": "GFcG5n",
-          "referer": "https://dnf.qq.com/cp/a20261102wegame/index.html"
+          "queryChartId": "657929",
+          "queryToken": "Mwie3D",
+          "commitChartId": "657930",
+          "commitToken": "JIDXAO",
+          "referer": "https://dnf.qq.com/cp/a20261218dxl/index.html"
         }
       },
       {
-        "id": "wg-daily-share",
-        "name": "每日分享活动上报",
+        "id": "dxl-read-chronicle",
+        "name": "参悟卷一：编年史",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643242",
-          "iSubChartId": "643242",
-          "sIdeToken": "duoztk",
-          "referer": "https://dnf.qq.com/cp/a20261102wegame/index.html"
+          "iChartId": "657928",
+          "iSubChartId": "657928",
+          "sIdeToken": "lg5IT9",
+          "extraParams": {
+            "sVolumeKey": "chronicle"
+          }
         }
       },
       {
-        "id": "wg-welcome-gift",
-        "name": "领取嘉年华惊喜见面礼",
+        "id": "dxl-read-his1",
+        "name": "参悟卷二：沉睡中",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643238",
-          "iSubChartId": "643238",
-          "sIdeToken": "7MS7bL",
-          "referer": "https://dnf.qq.com/cp/a20261102wegame/index.html"
+          "iChartId": "657928",
+          "iSubChartId": "657928",
+          "sIdeToken": "lg5IT9",
+          "extraParams": {
+            "sVolumeKey": "his1"
+          }
         }
       },
       {
-        "id": "wg-task-0",
-        "name": "游园会任务1：每日WeGame登录 (+15硬币)",
+        "id": "dxl-read-his2",
+        "name": "参悟卷三：飞升行",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643440",
-          "iSubChartId": "643440",
-          "sIdeToken": "fo1scb"
+          "iChartId": "657928",
+          "iSubChartId": "657928",
+          "sIdeToken": "lg5IT9",
+          "extraParams": {
+            "sVolumeKey": "his2"
+          }
         }
       },
       {
-        "id": "wg-task-1",
-        "name": "游园会任务2：太初誓约 (+20硬币)",
+        "id": "dxl-read-peo1",
+        "name": "参悟卷四：雅罗",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643441",
-          "iSubChartId": "643441",
-          "sIdeToken": "ABU7xa"
+          "iChartId": "657928",
+          "iSubChartId": "657928",
+          "sIdeToken": "lg5IT9",
+          "extraParams": {
+            "sVolumeKey": "peo1"
+          }
         }
       },
       {
-        "id": "wg-task-2",
-        "name": "游园会任务3：推荐地下城 (+20硬币)",
+        "id": "dxl-read-peo2",
+        "name": "参悟卷五：明渊",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643442",
-          "iSubChartId": "643442",
-          "sIdeToken": "zSKvTx"
+          "iChartId": "657928",
+          "iSubChartId": "657928",
+          "sIdeToken": "lg5IT9",
+          "extraParams": {
+            "sVolumeKey": "peo2"
+          }
         }
       },
       {
-        "id": "wg-task-3",
-        "name": "游园会任务4：末世录 (+30硬币)",
+        "id": "dxl-read-peo3",
+        "name": "参悟卷六：守虚翁",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643443",
-          "iSubChartId": "643443",
-          "sIdeToken": "zM8gF6"
+          "iChartId": "657928",
+          "iSubChartId": "657928",
+          "sIdeToken": "lg5IT9",
+          "extraParams": {
+            "sVolumeKey": "peo3"
+          }
         }
       },
       {
-        "id": "wg-task-4",
-        "name": "游园会任务5：米歇尔 (+30硬币)",
+        "id": "dxl-share",
+        "name": "上报本命法宝分享",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643444",
-          "iSubChartId": "643444",
-          "sIdeToken": "1yEA5C"
+          "iChartId": "659279",
+          "iSubChartId": "659279",
+          "sIdeToken": "ekBfv3",
+          "extraParams": {
+            "itemid": "1"
+          }
         }
       },
       {
-        "id": "wg-task-5",
-        "name": "游园会任务6：每日分享任务 (+10硬币)",
+        "id": "dxl-claim-base",
+        "name": "领取仙礼：初入仙途",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643445",
-          "iSubChartId": "643445",
-          "sIdeToken": "ms7uXN"
+          "iChartId": "657936",
+          "iSubChartId": "657936",
+          "sIdeToken": "0wGMGP",
+          "extraParams": {
+            "sRewardKey": "base"
+          }
         }
       },
       {
-        "id": "wg-lottery",
-        "name": "嘉年华幸运抽奖",
+        "id": "dxl-claim-three",
+        "name": "领取仙礼：参悟三卷",
         "enabled": true,
         "kind": "ide",
         "ide": {
           "endpoint": "https://x6m5.ams.game.qq.com/ide/",
-          "iChartId": "643245",
-          "iSubChartId": "643245",
-          "sIdeToken": "xzfnL9"
+          "iChartId": "657936",
+          "iSubChartId": "657936",
+          "sIdeToken": "0wGMGP",
+          "extraParams": {
+            "sRewardKey": "three"
+          }
+        }
+      },
+      {
+        "id": "dxl-claim-six",
+        "name": "领取仙礼：六卷参透",
+        "enabled": true,
+        "kind": "ide",
+        "ide": {
+          "endpoint": "https://x6m5.ams.game.qq.com/ide/",
+          "iChartId": "657936",
+          "iSubChartId": "657936",
+          "sIdeToken": "0wGMGP",
+          "extraParams": {
+            "sRewardKey": "six"
+          }
+        }
+      },
+      {
+        "id": "dxl-claim-quiz",
+        "name": "领取仙礼：测一测本命法宝",
+        "enabled": true,
+        "kind": "ide",
+        "ide": {
+          "endpoint": "https://x6m5.ams.game.qq.com/ide/",
+          "iChartId": "657936",
+          "iSubChartId": "657936",
+          "sIdeToken": "0wGMGP",
+          "extraParams": {
+            "sRewardKey": "quiz"
+          }
         }
       }
     ]
   },
   {
     "id": "live-dnf-celebration-2026",
-    "name": "2026 嘉年华官网活动 (12.25止)",
+    "name": "2026 嘉年华官网活动 (1.6止)",
     "description": "自动绑定默认角色，领取见面礼、每日活跃好礼、每日抽奖、浏览页面补签任务及累抽档位奖励。",
     "category": "官网活动",
     "url": "https://dnf.qq.com/cp/celebration/index.html",
     "enabled": true,
-    "expiresAt": "2026-12-25",
+    "expiresAt": "2027-01-06T18:00:00+08:00",
     "createdAt": "2026-12-16T00:00:00.000Z",
     "updatedAt": "2026-12-16T00:00:00.000Z",
     "steps": [

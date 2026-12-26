@@ -9,11 +9,11 @@ const List<DnfPresetPortal> kDnfPresetPortals = [
     expiresAt: '2026-12-23',
   ),
   DnfPresetPortal(
-    name: '嘉年华官网活动 (12.25止)',
+    name: '嘉年华官网活动 (1.6止)',
     description: '2026 嘉年华官网签到、每日活跃好礼与累抽奖励',
     url: 'https://dnf.qq.com/cp/celebration/index.html',
     category: '官网活动',
-    expiresAt: '2026-12-25',
+    expiresAt: '2027-01-06T18:00:00+08:00',
   ),
   DnfPresetPortal(
     name: '井盖杯挑战赛 (12.27止)',
@@ -220,12 +220,12 @@ List<ActivityConfig> createBuiltinActivities(String now) {
     ),
     ActivityConfig(
       id: 'live-dnf-celebration-2026',
-      name: '2026 嘉年华官网活动 (12.25止)',
+      name: '2026 嘉年华官网活动 (1.6止)',
       description: '自动绑定默认角色，领取见面礼、每日活跃好礼、每日抽奖、浏览页面补签任务及累抽档位奖励。',
       category: '官网活动',
       url: 'https://dnf.qq.com/cp/celebration/index.html',
       enabled: true,
-      expiresAt: '2026-12-25',
+      expiresAt: '2027-01-06T18:00:00+08:00',
       createdAt: now,
       updatedAt: now,
       steps: const [

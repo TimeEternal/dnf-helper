@@ -293,6 +293,23 @@ class ApiEndpointTests(unittest.TestCase):
             self.assertIsInstance(acc.get("authStatus"), dict)
             self.assertTrue(acc["authStatus"]["allValid"])
 
+            r_patch_prio = client.patch(
+                "/api/accounts/123456789",
+                headers=headers,
+                json={
+                    "exchangePriorities": {
+                        "live-dnf-sword-campaign": [
+                            {"key": "amp_10", "enabled": True},
+                            {"key": "qb_50", "enabled": False},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(r_patch_prio.status_code, 200)
+            patched_prio = r_patch_prio.json()["account"]["exchangePriorities"]["live-dnf-sword-campaign"]
+            self.assertEqual(patched_prio[0], {"key": "amp_10", "enabled": True})
+            self.assertEqual(patched_prio[1], {"key": "qb_50", "enabled": False})
+
             r_status = client.get("/api/status", headers=headers)
             self.assertEqual(r_status.status_code, 200)
             self.assertEqual(r_status.json()["pushEnabledHostedCount"], 1)
@@ -329,10 +346,12 @@ class ApiEndpointTests(unittest.TestCase):
         )
 
         with TestClient(self.app) as client:
-            # Default init on 2026-12-26 automatically drops 12.23 and 12.25 activities
+            # Default init on 2026-12-26 includes new activities and fixed celebration end date
             act_ids = {a["id"] for a in client.get("/api/activities").json()["activities"]}
             self.assertNotIn("live-dnf-a20261102wegame", act_ids)
-            self.assertNotIn("live-dnf-celebration-2026", act_ids)
+            self.assertIn("live-dnf-celebration-2026", act_ids)
+            self.assertIn("live-dnf-sword-campaign", act_ids)
+            self.assertIn("live-dnf-a20261218dxl", act_ids)
             self.assertIn("live-dnf-a20261126covers", act_ids)
             self.assertIn("live-dnf-helper-chronicle", act_ids)
 
@@ -423,6 +442,133 @@ class CloudHelperSilentRefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(updated_holder), 1)
         self.assertEqual(updated_holder[0]["helperAuth"]["token"], "fresh-token")
         self.assertTrue(any("api.dnfhelper.qq.com/user/login" in u for u in calls))
+
+    async def test_helper_act_automation_truncated_priority_exchange(self) -> None:
+        import json
+        from urllib.parse import parse_qs
+        from unittest.mock import patch
+
+        from engine import HttpResponseData, run_helper_act_automation
+
+        state = {"stone": 14600, "remain": 1, "used": 14, "share": 0, "equip": 0, "contract": 0}
+        exchanged: list[str] = []
+
+        async def fake_fetch(client, cookie_jar, url, *, method="GET", headers=None, body=None, follow_redirects=True):
+            params = {k: v[-1] for k, v in parse_qs(body or "").items()}
+            if "r=treasure/getInfo" in url:
+                payload = {
+                    "result": 0,
+                    "returnCode": 0,
+                    "data": {
+                        "stone": state["stone"],
+                        "remainTimes": state["remain"],
+                        "usedTimes": state["used"],
+                        "taskList": [
+                            {"id": "treasure_times_share", "type": "share", "title": "分享活动", "status": state["share"]},
+                        ],
+                        "cumRewardList": [
+                            {"id": "cum15", "status": 1 if state["used"] >= 15 else 0, "rewardList": [{"name": "调整箱", "num": 1}]},
+                        ],
+                        "exchangeList": [
+                            {
+                                "id": "ex_qb50",
+                                "point": 30000,
+                                "totalLimit": 100,
+                                "totalLimitReached": True,
+                                "userLimit": 1,
+                                "userPickedCount": 0,
+                                "userLimitReached": False,
+                                "canRedeem": False,
+                                "rewardList": [{"name": "50Q币", "num": 1}],
+                            },
+                            {
+                                "id": "ex_equip",
+                                "point": 10000,
+                                "totalLimit": 0,
+                                "totalLimitReached": False,
+                                "userLimit": 2,
+                                "userPickedCount": state["equip"],
+                                "userLimitReached": state["equip"] >= 2,
+                                "canRedeem": state["stone"] >= 10000 and state["equip"] < 2,
+                                "rewardList": [{"name": "装备提升礼盒", "num": 1}],
+                            },
+                            {
+                                "id": "ex_contract",
+                                "point": 5000,
+                                "totalLimit": 0,
+                                "totalLimitReached": False,
+                                "userLimit": 5,
+                                "userPickedCount": state["contract"],
+                                "userLimitReached": state["contract"] >= 5,
+                                "canRedeem": state["stone"] >= 5000 and state["contract"] < 5,
+                                "rewardList": [{"name": "王者契约礼包(1天)", "num": 1}],
+                            },
+                        ],
+                    },
+                }
+            elif "r=treasure/taskComplete" in url:
+                state["share"] = 1
+                payload = {"result": 0, "returnCode": 0, "data": {}}
+            elif "r=treasure/pickUpTaskReward" in url:
+                state["share"] = 2
+                state["remain"] += 1
+                payload = {"result": 0, "returnCode": 0, "data": {"rewardList": [{"name": "鉴宝帖", "num": 1}]}}
+            elif "r=treasure/lottery" in url:
+                state["remain"] -= 1
+                state["used"] += 1
+                state["stone"] += 200
+                payload = {"result": 0, "returnCode": 0, "data": {"stone": state["stone"], "remainTimes": state["remain"], "addStone": 200}}
+            elif "r=treasure/pickUpCumReward" in url:
+                state["used"] = 0
+                payload = {"result": 0, "returnCode": 0, "data": {"pickupCount": 1}}
+            elif "r=treasure/exchange" in url:
+                rid = params.get("rewardId", "")
+                exchanged.append(rid)
+                if rid == "ex_equip":
+                    state["stone"] -= 10000
+                    state["equip"] += 1
+                elif rid == "ex_contract":
+                    state["stone"] -= 5000
+                    state["contract"] += 1
+                payload = {"result": 0, "returnCode": 0, "data": {"rewardList": []}}
+            else:
+                payload = {"result": 0, "returnCode": 0, "data": {}}
+            return HttpResponseData(status_code=200, content=json.dumps(payload).encode("utf-8"), headers={})
+
+        config = {
+            "activityId": "1064",
+            "routePrefix": "treasure",
+            "truncateExchange": True,
+            "exchangeCatalog": [
+                {"key": "qb_50", "label": "50Q币×1", "matchKeyword": "50Q币", "cost": 30000},
+                {"key": "equip_boost", "label": "装备提升礼盒×1", "matchKeyword": "装备提升礼盒", "cost": 10000},
+                {"key": "contract_1d", "label": "王者契约礼包(1天)×1", "matchKeyword": "王者契约", "cost": 5000},
+            ],
+        }
+        account = {
+            "uin": "100000001",
+            "areaId": "59",
+            "roleId": "5661064",
+            "helperAuth": {"userId": "372928448", "token": "tok"},
+        }
+        with patch("engine.direct_fetch", side_effect=fake_fetch):
+            res = await run_helper_act_automation(
+                account=account,
+                activity_id="live-dnf-sword-campaign",
+                activity_name="登仙录·鉴宝",
+                step_id="s1",
+                step_name="全自动",
+                config=config,
+                client=None,  # type: ignore[arg-type]
+                cookie_jar=CookieJar(),
+            )
+
+        self.assertEqual(res["outcome"], "success")
+        # 14600 + 2*200 = 15000 -> buys 1/2 equip_boost (5000 left) -> truncates and does NOT buy contract_1d!
+        self.assertEqual(exchanged, ["ex_equip"])
+        self.assertEqual(state["stone"], 5000)
+        self.assertIn("调整箱×1", res["rewards"])
+        self.assertIn("装备提升礼盒×1", res["rewards"])
 
 
 if __name__ == "__main__":

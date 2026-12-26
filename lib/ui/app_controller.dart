@@ -808,6 +808,47 @@ class AppController extends ChangeNotifier {
     await checkDailyClaims();
   }
 
+  Future<({bool ok, String message})> saveExchangePriorities(
+    String activityId,
+    List<ExchangePriorityPref> prefs,
+  ) async {
+    final saved = await updateAccount(
+      (acc) => acc.copyWith(
+        exchangePriorities: {
+          ...acc.exchangePriorities,
+          activityId: prefs,
+        },
+      ),
+    );
+    if (!saved) {
+      return (ok: false, message: '当前账号正在执行，请稍后再保存');
+    }
+
+    final cfg = settings;
+    final cleanUrl = CloudSyncService.normalizeServerBaseUrl(cfg.cloudServerUrl);
+    final cleanKey = cfg.cloudApiKey.trim();
+    final uin = _qq(currentAccount);
+    if (cfg.cloudHosted &&
+        cleanUrl.isNotEmpty &&
+        cleanKey.isNotEmpty &&
+        uin != null) {
+      final syncRes = await cloudSyncService.syncAccountExchangePriorities(
+        serverUrl: cleanUrl,
+        apiKey: cleanKey,
+        uin: uin,
+        exchangePriorities: currentAccount.exchangePriorities,
+      );
+      if (syncRes.ok) {
+        return (ok: true, message: '已保存兑换优先级，并已自动同步到云服务器');
+      }
+      return (
+        ok: true,
+        message: '已保存到本地，但云端同步未成功（${syncRes.message}），稍后可在「我的」重新同步',
+      );
+    }
+    return (ok: true, message: '已保存当前账号的截断式兑换优先级');
+  }
+
   Future<void> toggleActivity(String id, bool enabled) async {
     activities = await configStore.toggleActivity(id, enabled);
     _armExpiryTimer();
