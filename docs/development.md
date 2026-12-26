@@ -37,7 +37,7 @@ flutter build apk --release
 
 ## HarmonyOS NEXT
 
-HarmonyOS 使用上游 CI 的 Flutter OHOS 3.41.9 分支和 JDK 21。构建前通过 `python scripts/prepare_ohos_build.py --apply` 切换 Flutter UI 导入及插件依赖，构建后使用 `--restore` 还原。SDK 与签名配置详见 [CI 工作流](../.github/workflows/build.yml)。
+HarmonyOS 使用上游 CI 的 Flutter OHOS 3.44.9 分支和 JDK 21。构建前通过 `python scripts/prepare_ohos_build.py --apply` 切换 Flutter UI 导入及插件依赖，构建后使用 `--restore` 还原。SDK 与签名配置详见 [CI 工作流](../.github/workflows/build.yml)。
 
 ## 云端本地调试
 

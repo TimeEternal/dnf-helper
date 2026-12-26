@@ -164,13 +164,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/flutter_ohos
-          key: flutter-ohos-3.41.9-v1
+          key: flutter-ohos-3.44.9-v1
 
-      - name: Install OpenHarmony Flutter SDK (oh-3.41.9-release)
+      - name: Install OpenHarmony Flutter SDK (oh-3.44.9-release)
         if: steps.cache-flutter-ohos.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch oh-3.41.9-release https://gitcode.com/CPF-Flutter/flutter_flutter.git ~/flutter_ohos
-          git -C ~/flutter_ohos tag -f 3.41.9 HEAD
+          git clone --depth 1 --branch oh-3.44.9-release https://gitcode.com/CPF-Flutter/flutter_flutter.git ~/flutter_ohos
+          git -C ~/flutter_ohos tag -f 3.44.9 HEAD
           ~/flutter_ohos/bin/flutter --version
 
       - name: Configure OHOS toolchain environment

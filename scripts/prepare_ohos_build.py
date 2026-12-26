@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare or restore the repository for HarmonyOS (OHOS) Flutter 3.41.9 builds.
+"""Prepare or restore the repository for HarmonyOS (OHOS) Flutter 3.44.9 builds.
 
 Why this exists:
 - Windows / Android builds on `main` use official Flutter 3.50+ with
   `material_ui` and `flutter_inappwebview: ^6.2.0-beta.3` (needed for Windows
   WebView2's `onLaunchingExternalUriScheme` custom-scheme callback).
-- HarmonyOS NEXT / 7 builds use OpenHarmony `flutter_ohos` (3.41.9 / Dart 3.11)
+- HarmonyOS NEXT / 7 builds use OpenHarmony `flutter_ohos` (3.44.9)
   with `package:flutter/material.dart`, `openharmony-sig/flutter_inappwebview`
   (`br_v6.1.5_ohos`), plus federated `path_provider_ohos` and `url_launcher_ohos`.
 
@@ -81,7 +81,7 @@ def apply_ohos() -> None:
     )
     PUBSPEC_PATH.write_text(pub_text, encoding="utf-8")
 
-    # 2. Switch material_ui imports to flutter/material.dart for Flutter 3.41.9
+    # 2. Switch material_ui imports to flutter/material.dart for Flutter 3.44.9
     material_count = 0
     for dart_file in sorted((ROOT / "lib").rglob("*.dart")):
         text = dart_file.read_text(encoding="utf-8")
